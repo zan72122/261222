@@ -44,18 +44,22 @@
 <div id="wave"><span></span><span style="animation-delay:.1s"></span><span style="animation-delay:.2s"></span><span style="animation-delay:.3s"></span><span style="animation-delay:.4s"></span></div>
 <div id="micBtn" class="busy">🎤</div>
 <div id="parade"></div>
-<div id="loadIcon">⏳</div><div id="ver">chibi-asr試験 v1</div>
+<div id="loadIcon">⏳</div><div id="ver">chibi-asr試験 v2</div>
 <script>
 const ANIMALS=[
- {e:'🐰',name:'うさぎ',kana:'ウサギ',kanji:'兎'},
- {e:'🐱',name:'ねこ',kana:'ネコ',kanji:'猫'},
- {e:'🐶',name:'いぬ',kana:'イヌ',kanji:'犬'},
- {e:'🐼',name:'ぱんだ',kana:'パンダ',kanji:'パンダ'},
- {e:'🦁',name:'らいおん',kana:'ライオン',kanji:'ライオン'},
- {e:'🦛',name:'かば',kana:'カバ',kanji:'河馬'},
- {e:'🐤',name:'ひよこ',kana:'ヒヨコ',kanji:'ひよこ'},
- {e:'🦉',name:'ふくろう',kana:'フクロウ',kanji:'ふくろう'},
+ {e:'🐰',name:'うさぎ',kana:'ウサギ',kanji:'兎',alias:[],selAlias:[]},
+ {e:'🐱',name:'ねこ',kana:'ネコ',kanji:'猫',alias:[],selAlias:[]},
+ {e:'🐶',name:'いぬ',kana:'イヌ',kanji:'犬',alias:[],selAlias:[]},
+ {e:'🐼',name:'ぱんだ',kana:'パンダ',kanji:'パンダ',alias:['バンダ'],selAlias:[]},
+ {e:'🦁',name:'らいおん',kana:'ライオン',kanji:'ライオン',alias:[],selAlias:[]},
+ {e:'🦛',name:'かば',kana:'カバ',kanji:'河馬',alias:[],selAlias:['カバー']},
+ {e:'🐤',name:'ひよこ',kana:'ヒヨコ',kanji:'ひよこ',alias:[],selAlias:[]},
+ {e:'🦉',name:'ふくろう',kana:'フクロウ',kanji:'ふくろう',alias:[],selAlias:[]},
+ {e:'🐘',name:'ぞう',kana:'ゾウ',kanji:'象',alias:['ソウ'],selAlias:['そう']},
+ {e:'🦒',name:'きりん',kana:'キリン',kanji:'麒麟',alias:['チリ','キレイ'],selAlias:['チリ','きれい']},
 ];
+function kanaList(a){return [a.kana,...(a.alias||[])];}
+function selList(a){return [a.kanji,a.name,...(a.selAlias||[])];}
 let order=[...ANIMALS].sort(()=>Math.random()-.5), idx=0, friends=[];
 let speaker=null, recognizer=null, engineOK=false, asrOK=false;
 let actx=null, speaking=false, pendingSay=null;
@@ -107,11 +111,11 @@ function judge(kana,sel){
  const k=(kana||'').replace(/[_\s？?。、！!]/g,'').replace(/ッ$/,'');
  const s=(sel||'').replace(/[\s。、！!？?]/g,'');
  const t=target();
- if(k.includes(t.kana)||s.includes(t.kanji)||s.includes(t.name))return 'hit';
- for(const a of ANIMALS){if(a!==t&&(k.includes(a.kana)||s.includes(a.kanji)))return 'other:'+a.name;}
+ if(kanaList(t).some(a=>k.includes(a))||selList(t).some(a=>s.includes(a)))return 'hit';
+ for(const a of ANIMALS){if(a!==t&&(kanaList(a).some(x=>k.includes(x))||selList(a).some(x=>s.includes(x))))return 'other:'+a.name;}
  if(k.length>=2){
   let best=null,bestD=99,secondD=99;
-  for(const a of ANIMALS){const d=lev(k,a.kana);if(d<bestD){secondD=bestD;bestD=d;best=a;}else if(d<secondD)secondD=d;}
+  for(const a of ANIMALS){const d=Math.min(...kanaList(a).map(x=>lev(k,x)));if(d<bestD){secondD=bestD;bestD=d;best=a;}else if(d<secondD)secondD=d;}
   if(best===t&&bestD<=1&&secondD>bestD)return 'hit';
  }
  return 'miss';

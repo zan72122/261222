@@ -1,0 +1,3126 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#73cce8">
+<title>へやを つんで 家を つくる</title>
+<style>
+html,body{position:fixed;inset:0;width:100%;height:100%;margin:0;overflow:hidden;background:#73cce8;overscroll-behavior:none}
+canvas{display:block;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+</style>
+</head>
+<body>
+<canvas id="garden" width="1180" height="820"></canvas>
+<script>
+(() => {
+"use strict";
+// 正面の断面図。建物の座標は石積みの中央を原点とし、右と下を正にとる。
+const gardenCanvas = document.getElementById('garden');
+const main = gardenCanvas.getContext('2d',{alpha:false});
+let g = main;
+const W=1180, H=820, SITE=910, CX=451, GROUND=716;
+const RW=388, RH=78, X=RW/2, Y=RH/2, RANGE=179, FOUNDATION=213;
+// ちょうど幅の20%・40%のときも、中心座標の引き算の丸めで外さない。
+const SLIDE_MIN=RW*.2-1e-7,SLIDE_MAX=RW*.4+1e-7;
+const PI=Math.PI, TAU=PI*2, RAD=PI/180;
+const {sin,cos,abs,min,max,sqrt,exp,pow,floor,round,ceil}=Math;
+const clamp=(x,a=0,b=1)=>max(a,min(b,x));
+const mix=(a,b,p)=>a+(b-a)*p;
+const ease=x=>{x=clamp(x);return x*x*(3-2*x)};
+const mod=(x,n)=>((x%n)+n)%n;
+const fract=x=>x-floor(x);
+const hash=n=>fract(sin(n*127.1+311.7)*43758.5453123);
+const choose=(a,n)=>a[mod(floor(n),a.length)];
+const sign=x=>x<0?-1:1;
+const INK='#493348', BARK='#724131', WOOD='#b8643a', MAPLE='#e2984b', HONEY='#ffc765';
+const CREAM='#ffefc8', MILK='#fffaf0', CORAL='#ef5b48', GOLD='#ffbd32', TEAL='#319c99', BLUE='#4c86bd';
+const LEAF='#63ab57', PINE='#297565', SHADOW='rgba(51,25,61,.19)';
+const paintBox=['#ec604c','#44b7ad','#ffbb37','#8c76bf','#f89065','#6295d7','#8eb856'];
+let displayScale=2;
+function resize(){
+  const ratio=window.devicePixelRatio||1;
+  gardenCanvas.width=round(window.innerWidth*ratio);
+  gardenCanvas.height=round(window.innerHeight*ratio);
+  displayScale=clamp(max(gardenCanvas.width/W,gardenCanvas.height/H),1,3);
+  main.setTransform(gardenCanvas.width/W,0,0,gardenCanvas.height/H,0,0);
+  main.lineCap=main.lineJoin='round';
+  main.imageSmoothingEnabled=true;
+  main.imageSmoothingQuality='high';
+}
+function paper(w,h,k,draw){
+  const cv=document.createElement('canvas');
+  cv.width=ceil(w*k);cv.height=ceil(h*k);
+  const prev=g;
+  g=cv.getContext('2d');
+  g.scale(cv.width/w,cv.height/h);g.lineCap=g.lineJoin='round';
+  try{ draw(); }finally{ g=prev; }
+  return cv;
+}
+// 小さな繰り返し模様はローカルで作った高解像度の原画から転写する。
+const originalArt=new Map();
+function imprint(key,x,y,w,h,draw,k=2.5){
+  if(!originalArt.has(key)){
+    originalArt.set(key,paper(w,h,k,()=>{
+      push(-x,-y);draw();pop();
+    }));
+  }
+  g.drawImage(originalArt.get(key),x,y,w,h);
+}
+function push(x=0,y=0,a=0,s=1,sy=s){
+  g.save();
+  if(x||y) g.translate(x,y);
+  if(a) g.rotate(a);
+  if(s!==1||sy!==1) g.scale(s,sy);
+}
+function pop(){g.restore()}
+function alpha(v){g.globalAlpha*=clamp(v)}
+function tint(a,b,f){
+  const u=parseInt(a.slice(1),16),v=parseInt(b.slice(1),16);
+  const ch=n=>round(mix(u>>n&255,v>>n&255,clamp(f)));
+  return '#'+((1<<24)|(ch(16)<<16)|(ch(8)<<8)|ch(0)).toString(16).slice(1);
+}
+function gradient(x1,y1,x2,y2,...cols){
+  const gr=g.createLinearGradient(x1,y1,x2,y2);
+  cols.forEach((color,i)=>gr.addColorStop(i/(cols.length-1),color));
+  return gr;
+}
+function glow(x,y,r,col,edge='rgba(255,215,116,0)'){
+  const gr=g.createRadialGradient(x,y,0,x,y,r);
+  gr.addColorStop(0,col);gr.addColorStop(1,edge);
+  fill(x-r,y-r,r*2,r*2,gr);
+}
+function fill(x,y,w,h,col){g.fillStyle=col;g.fillRect(x,y,w,h)}
+function paint(f,s,l=1.4){
+  if(f){g.fillStyle=f;g.fill()}
+  if(s&&l>0){g.lineWidth=l;g.strokeStyle=s;g.stroke()}
+}
+function roundPath(x,y,w,h,r){
+  r=min(max(0,r),w*.5,h*.5);
+  g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);
+  g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath();
+}
+function box(x,y,w,h,r,f,s,l){roundPath(x,y,w,h,r);paint(f,s,l)}
+function oval(x,y,rx,ry,f,s,l,a=0){
+  g.beginPath();g.ellipse(x,y,max(0,rx),max(0,ry),a,0,TAU);paint(f,s,l);
+}
+function dot(x,y,r,f,s,l){oval(x,y,r,r,f,s,l)}
+function arc(x,y,r,start,end,s,l=1.4){g.beginPath();g.arc(x,y,r,start,end);paint(null,s,l)}
+function points(p){
+  g.beginPath();g.moveTo(p[0],p[1]);
+  for(let j=2;j<p.length;j+=2)g.lineTo(p[j],p[j+1]);
+}
+function poly(p,f,s,l){points(p);g.closePath();paint(f,s,l)}
+function line(p,s,l=1.4){points(p);paint(null,s,l)}
+function quad(x,y,b,c,u,v,s,l=1.4){
+  g.beginPath();g.moveTo(x,y);g.quadraticCurveTo(b,c,u,v);paint(null,s,l);
+}
+function bez(x,y,b,c,d,e,u,v,s,l=1.4){
+  g.beginPath();g.moveTo(x,y);g.bezierCurveTo(b,c,d,e,u,v);paint(null,s,l);
+}
+const paths=new Map();
+function art(data,f,s,l=1.4){
+  let p=paths.get(data);
+  if(!p){p=new Path2D(data);paths.set(data,p)}
+  if(f){g.fillStyle=f;g.fill(p)}
+  if(s){g.strokeStyle=s;g.lineWidth=l;g.stroke(p)}
+}
+function sparkle(x,y,r,color=MILK){
+  push(x,y,0,r);
+  art('M0 -1 Q.09 -.12 .72 0 Q.09 .12 0 1 Q-.09 .12 -.72 0 Q-.09 -.12 0 -1Z',color);
+  pop();
+}
+function star(x,y,r,f,s,l=1.2,a=0,n=5){
+  const p=[];
+  for(let i=0;i<2*n;i++){
+    const rr=(i%2 ? .49:1)*r,u=i*PI/n+a;
+    p.push(x+rr*sin(u),y-rr*cos(u));
+  }
+  poly(p,f,s,l);
+}
+function bolt(x,y,r=2,col=HONEY){
+  dot(x,y,r,col,INK,max(.6,r*.35));dot(x-r*.24,y-r*.32,r*.34,MILK);
+}
+function stick(x1,y1,x2,y2,w,col=MAPLE,edge=INK){
+  line([x1,y1,x2,y2],edge,w+2);line([x1,y1,x2,y2],col,w);
+}
+function shine(x,y,w,col='#fff7ce'){
+  line([x,y,x+w*.65,y],col,1.45);dot(x+w,y,.85,col);
+}
+function at(p,x,y){
+  return {x:p.x+x*cos(p.a)-y*sin(p.a),y:p.y+x*sin(p.a)+y*cos(p.a)};
+}
+function between(p,q,f){return {x:mix(p.x,q.x,f),y:mix(p.y,q.y,f)}}
+function distance(a,b){return Math.hypot(b.x-a.x,b.y-a.y)}
+function direction(a,b){return Math.atan2(b.y-a.y,b.x-a.x)}
+function visibleTime(age,speed){return age<=0?0:sin(age*speed)*exp(-age*4.5)}
+function shapeCorners(p,w=X,h=Y){return [at(p,-w,-h),at(p,w,-h),at(p,w,h),at(p,-w,h)]}
+function setClip(x,y,w,h,r=0){roundPath(x,y,w,h,r);g.clip()}
+
+
+// 接触判定。回転した二つの長方形を四つの分離軸に投影し、
+// 真下への移動で最初に辺または角の触れる高さを求める。
+const base={x:0,y:20,a:0,w:FOUNDATION,h:20};
+function radiusOn(p,nx,ny){
+  const c=cos(p.a),s=sin(p.a);
+  return (p.w||X)*abs(nx*c+ny*s)+(p.h||Y)*abs(ny*c-nx*s);
+}
+function contact(top,under){
+  let y=-Infinity;
+  for(const a of [top.a,under.a]){
+    const c=cos(a),s=sin(a);
+    for(const [nx,ny] of [[-s,c],[c*sign(s),abs(s)]]){
+      if(ny<1e-7) continue;
+      const reach=radiusOn(top,nx,ny)+radiusOn(under,nx,ny);
+      y=max(y,under.y+((under.x-top.x)*nx-reach)/ny);
+    }
+  }
+  return y;
+}
+// すべての往復位置で最低でも両端の爪が届く。中心の横移動は一切しない。
+function landing(rooms,x,kind){
+  const under=rooms[rooms.length-1]||base;
+  const offset=x-under.x;
+  const lean=under.a/RAD*.61+offset*.049;
+  const deg=rooms.length===7 ? sign(lean)*(9+6.6*clamp(abs(lean)/16)) : clamp(lean,-15,15);
+  const p={x,y:0,a:deg*RAD,kind};
+  p.y=contact(p,under);
+  return p;
+}
+function highest(rooms){
+  let top=0;
+  for(const r of rooms) top=min(top,r.y-X*abs(sin(r.a))-Y*cos(r.a));
+  return top;
+}
+function roofPose(top){return {...at(top,0,-Y),a:top.a}}
+function chimneySide(roof){return sign(roof.a)}
+function chimneyTop(roof){return at(roof,chimneySide(roof)*119,-101)}
+function roofHeight(top){
+  const p=roofPose(top);
+  return -min(at(p,0,-83).y,at(p,-211,-9).y,at(p,211,-9).y,chimneyTop(p).y-12);
+}
+function cameraFor(rooms){
+  if(!rooms.length)return 1;
+  if(rooms.length===8)return min(1,(GROUND-46)/roofHeight(rooms[7]));
+  const rise=-highest(rooms);
+  return min(1,(GROUND-215)/max(1,rise));
+}
+function roomOrder(n){
+  const order=['hall','kitchen','kids','bedroom','studio','garden','music'];
+  if(n>0){
+    for(let i=6;i>0;i--){
+      const j=floor(hash(n*133+i*67)*(i+1));
+      [order[j],order[i]]=[order[i],order[j]];
+    }
+  }
+  return order.concat('bath');
+}
+// 保存するのは絵を再現するための情報だけ。古い棟も同じ描画関数で読み出す。
+const storageKey='rooms-and-roofs.paper.v1';
+const validTypes=roomOrder(0);
+function validPlan(home){
+  return home && Number.isFinite(home.t) && Number.isFinite(home.roofTime) &&
+    Array.isArray(home.rooms)&&home.rooms.length===8&&home.rooms.every((r,i)=>
+      r&&validTypes.includes(r.kind)&&(i===7)===(r.kind==='bath')&&
+      [r.x,r.y,r.a,r.born].every(Number.isFinite)&&abs(r.x)<=RANGE+1&&abs(r.a)<.5&&r.y<=0&&r.y>-1600);
+}
+function readPlans(){
+  try{
+    const list=JSON.parse(localStorage.getItem(storageKey)||'[]');
+    return Array.isArray(list)?list.filter(validPlan):[];
+  }catch(e){return []}
+}
+const homes=readPlans();
+function keepPlans(){
+  try{localStorage.setItem(storageKey,JSON.stringify(homes))}catch(e){
+    // 保存領域が使えないプライベートブラウズでも、遊んでいる間は全棟を保持。
+  }
+}
+
+
+// Web Audio API。短い発音ごとにフェードし、滑車も木音も小さく丸く響かせる。
+const sound=(()=>{
+  let ac,master,hiss,nextWheel=0,nextTimber=0;
+  function awaken(){
+    try{
+      if(!ac){
+        const AudioEngine=window.AudioContext||window.webkitAudioContext;
+        if(!AudioEngine)return;
+        ac=new AudioEngine();
+        master=ac.createGain();master.gain.value=.52;master.connect(ac.destination);
+        hiss=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate);
+        const v=hiss.getChannelData(0);
+        for(let j=0;j<v.length;j++) v[j]=Math.random()*2-1;
+      }
+      if(ac.state!=='running'){
+        const r=ac.resume();if(r&&r.catch)r.catch(()=>{});
+      }
+    }catch(e){ac=null}
+  }
+  function envelope(start,length,strength,attack){
+    const gain=ac.createGain(),v=gain.gain;
+    v.setValueAtTime(.0001,start);
+    v.exponentialRampToValueAtTime(max(.0002,strength),start+min(attack,length*.38));
+    v.exponentialRampToValueAtTime(.0001,start+length);
+    gain.connect(master);
+    return gain;
+  }
+  function note(f,end,len,vol,delay=0,kind='sine',attack=.009){
+    if(!ac||ac.state!=='running')return;
+    const when=ac.currentTime+delay;
+    const src=ac.createOscillator();
+    src.type=kind;src.frequency.setValueAtTime(f,when);
+    src.frequency.exponentialRampToValueAtTime(end,when+len*.78);
+    src.connect(envelope(when,len,vol,attack));
+    src.start(when);src.stop(when+len+.012);
+  }
+  function breeze(f,end,len,vol,delay=0,attack=.018,q=.8){
+    if(!ac||ac.state!=='running')return;
+    const when=ac.currentTime+delay,src=ac.createBufferSource(),filter=ac.createBiquadFilter();
+    src.buffer=hiss;filter.type='bandpass';filter.Q.value=q;
+    filter.frequency.setValueAtTime(f,when);filter.frequency.exponentialRampToValueAtTime(end,when+len);
+    src.connect(filter);filter.connect(envelope(when,len,vol,attack));
+    src.start(when,Math.random()*.4);src.stop(when+len+.012);
+  }
+  function ambient(t,velocity,n){
+    if(!ac||ac.state!=='running')return;
+    if(t>nextWheel){
+      nextWheel=t+.09+.16*(1-velocity);
+      breeze(510,310,.15,.014+.026*velocity,0,.024,1.7);
+      note(165+velocity*48,170,.112,.004+velocity*.008,0,'triangle');
+    }
+    if(n>=4&&t>nextTimber){
+      nextTimber=t+2.4+Math.random()*2.2;
+      note(133+n*6,224,.35,.024,0,'triangle',.07);
+      note(222,164,.33,.014,.19,'triangle',.05);
+      breeze(280,390,.43,.046,0,.09,2.4);
+    }
+  }
+  function drop(d){
+    breeze(1150,195,d+.075,.29,0,.27*d,2);
+    note(615,150,d+.055,.058,0,'sine',.24*d);
+    note(485,360,.08,.045,0,'triangle');
+  }
+  function water(){
+    breeze(420,200,.65,.18,.14,.07);
+    [270,400,319,510].forEach((f,j)=>note(f,f*1.53,.145,.079-j*.009,.14+j*.077));
+    [261.63,329.63,392,587.33].forEach((f,j)=>{
+      note(f,f*.999,1.16,.064-j*.006,.34+j*.057,'sine',.023);
+      note(f*2,f*2,.29,.013,.34+j*.057);
+    });
+  }
+  function land(bath){
+    note(bath?132:166,50,bath ? .49:.37,bath ? .44:.35,0,'sine',.008);
+    note(98,63,.22,.14,0,'triangle');
+    breeze(380,89,.29,.39);
+    if(bath){water();return}
+    note(286,205,.14,.117,.065,'triangle');
+    note(405,350,.18,.072,.153);
+    breeze(890,470,.112,.18,.204);
+    note(208,165,.126,.115,.202,'triangle');
+    note(616,523,.19,.061,.235);
+    note(248,190,.11,.05,.286,'triangle');
+  }
+  function lightOn(i){
+    const pitch=[392,494,587,659,784,880,988,1175][i];
+    note(480,164,.064,.066,0,'triangle',.003);
+    note(pitch,pitch,.32,.061,.022);
+    if(i===7)breeze(460,1340,.94,.093,.23,.19);
+  }
+  function react(i,angle){
+    const pitch=440+i*51;
+    note(pitch,pitch*(1.18-angle),.19,.087,0,'sine',.007);
+  }
+  function roof(){
+    note(290,141,.18,.22,0,'triangle');
+    breeze(572,300,.17,.19);
+    for(let j=0;j<2;j++) note(207+72*j,435+60*j,.18,.097,.15+j*.37);
+  }
+  function snap(){
+    breeze(1320,560,.084,.26,0,.005);note(476,287,.067,.087,0,'triangle');
+    breeze(810,1290,.104,.22,.088,.006);note(390,245,.101,.085,.09,'triangle');
+  }
+  function stamp(){
+    note(294,81,.129,.25,0,'triangle',.004);
+    breeze(914,240,.092,.17,0,.005);
+    note(784,1046,.285,.078,.045);
+  }
+  function pin(){
+    breeze(785,295,.12,.23);note(350,173,.095,.125,0,'triangle');
+    note(659,655,.34,.05,.055);note(784,782,.41,.041,.124);
+  }
+  function flutter(){
+    breeze(300,850,.24,.15,0,.093);note(322,482,.164,.034,0,'sine',.025);
+  }
+  return {awaken,ambient,drop,land,lightOn,react,roof,snap,stamp,pin,flutter};
+})();
+
+
+// 庭と室内に共通の、木の葉、花、小さな同居人たち。
+function leaf(x,y,a,k,f,edge='#285f50'){
+  push(x,y,a,k);
+  art('M0 0 Q-10 -6 -4 -17 Q7 -13 0 0Z',f,edge,1.1);
+  line([-.6,-2,-3.5,-11],'#fff3a06b',1);
+  pop();
+}
+function flower(x,y,size,col,angle=0){
+  push(x,y,angle,size);
+  for(let j=0;j<5;j++){
+    const a=j*TAU/5;
+    oval(3.7*sin(a),3.7*cos(a),2.8,3.5,col,'#80423244',.66,-a);
+  }
+  dot(0,0,2.6,'#ffaf22','#b67037',.78);dot(-.55,-.7,1,'#fff18d');pop();
+}
+function tulip(x,y,k,a,col){
+  push(x,y,a,k);
+  line([0,0,0,-20],PINE,2.2);
+  leaf(0,-1,-.57,.92,'#6cad49');leaf(0,-3,.89,.89,'#90c753');
+  art('M-6 -28 L-2 -25 L0 -29 L3 -25 L6 -28 Q8 -15 0 -15 Q-7 -16 -6 -28Z',col,'#9b443a',1.1);
+  quad(-3.7,-24,-3.6,-20,-1.6,-19,'#ffdb9c',1.1);pop();
+}
+function pot(x,y,k=1,style=0,t=0,col='#dd6940'){
+  push(x,y,0,k);
+  oval(0,0,10,2,SHADOW);
+  push(0,-13,.035*sin(t*2.1+x));
+  imprint('leaves'+style,-34,-44,68,49,()=>foliage(style),3.5);
+  pop();
+  poly([-9,-12,9,-12,6.4,-1,-6.4,-1],col,INK,1.4);
+  line([-6,-8,-5,-3],'#ffe5ad',1.3);
+  box(-10.5,-16,21,5.5,1.7,tint(col,CREAM,.18),INK,1.4);
+  shine(-7,-14,6);pop();
+}
+function foliage(style){
+  if(style===1){
+    for(let j=0;j<3;j++)tulip((j-1)*3,1,.79+.17*(j%2),(j-1)*.43,choose([CORAL,'#ffac36','#f4697d'],j));
+  }else if(style===2){
+    stick(0,0,0,-27,2.4,WOOD,BARK);
+    for(let j=0;j<4;j++){
+      const a=j*2.09;
+      dot(6.5*sin(a),-22+6*cos(a),8.2,j%2?'#4eab82':'#76bb53',PINE,1.2);
+    }
+    dot(-1,-25,8,'#83c75f');dot(-5,-27,2,'#d3e96f');dot(4,-22,2,'#ffc444');
+  }else if(style===3){
+    for(let j=0;j<5;j++){
+      const sx=7*sin(j*2.4),sy=-13-abs(10*sin(j));
+      quad(0,0,sx*1.7,-7,sx,sy,PINE,1.65);
+      leaf(sx*.4,-2,j*.67-1.15,.75,LEAF);
+      flower(sx,sy,.76,choose([MILK,'#ff8975','#ffe15f'],j),j);
+    }
+  }else{
+    for(let j=0;j<7;j++){
+      const a=j*.43-1.05;
+      leaf(0,-1,a,1.05+.65*sin(PI*j/6)+.24*sin(j*4.2),choose(['#3c9c77','#84ba44','#55bb86'],j));
+    }
+  }
+}
+const birdPaint=[
+  [MILK,'#b9dae5'],['#6cbbdc','#337dad'],['#ffbd45','#dd6a38'],['#ef7c66','#a14d53']
+];
+function bird(x,y,k=1,dir=1,t=0,hue=0,flight=false){
+  const [body,wing]=birdPaint[hue%4],wave=sin(t*2.8+x*.01);
+  push(x,y,0,k*dir,k);
+  if(!flight){
+    line([-4,-1,-3,-6,2,-6,3,-1],INK,1.65);
+    line([-5,-1,-2,-1],BARK,1.4);line([2,-1,5,-1],BARK,1.4);
+  }else{
+    push(0,-9,sin(t*15)*.7);
+    art('M-3 2 Q-17 -9 -9 -21 Q-1 -14 2 2Z',body,INK,1.35);
+    pop();
+  }
+  poly([-6,-10,-17,-14,-14,-7,-6,-6],wing,INK,1.5);
+  oval(-1,-10,10,7.6,body,INK,1.55);
+  oval(1.5,-8.1,6,4.25,'#fff3cb');
+  push(5,-15,flight?-.06:.29*pow(max(0,wave),5)-.075);
+  dot(0,0,7.1,body,INK,1.4);
+  poly([6,-1.6,12,1.2,6,3],GOLD,BARK,1.1);
+  dot(2.3,-1.2,1.55,INK);dot(2.8,-1.8,.45,MILK);
+  oval(1.7,2,2.2,1.1,'#fd9381');pop();
+  push(-4,-11,flight?sin(t*15)*1.04-.1:.09);
+  art('M4 1 Q-2 8 -12 0 Q-4 -6 3 -3Z',wing,INK,1.24);
+  line([-6,-1,-3,-1],'#fff7df',1);pop();pop();
+}
+function duck(x,y,k,t=0,dir=1){
+  push(x,y,.044*sin(t*4),k*dir,k);
+  art('M-10 -9 Q-6 -5 0 -7 Q8 -9 9 -4 Q9 1 0 1 Q-10 1 -10 -9Z','#ffcb21',BARK,1.15);
+  dot(4.5,-10,5.45,'#ffe43b',BARK,1.12);
+  oval(10.1,-9,3,1.7,'#ff8038',BARK,.84);
+  dot(5.8,-11,1.1,INK);dot(3.8,-8.7,1.05,'#ff9b56');
+  oval(-2,-4.1,4.4,2.1,'#ffae15');shine(-4,-5,3.7);pop();
+}
+function cat(x,y,k=1,dir=1,t=0,col='#f8a650'){
+  push(x,y,0,k*dir,k);
+  oval(0,-1,15,2.6,SHADOW);
+  const tail=-18+sin(t*2.8)*5;
+  for(const [c,w] of [[INK,5.6],[col,3.4]])bez(-7,-4,tail,-.4,tail-1,-14,-13,-16,c,w);
+  oval(-1,-8,9.5,8.2,col,INK,1.35);
+  oval(1,-6.5,5,5.5,CREAM);
+  for(const u of [-5,4])oval(u,-1.9,3.7,1.8,MILK,INK,.9);
+  push(3,-18,.09*sin(2.5*t+1));
+  art('M-9 -1 L-9 -11 L-3 -7 Q0 -8 4 -7 L10 -11 L9 -1 C13 10 -13 11 -9 -1Z',col,INK,1.55);
+  poly([-7,-8,-4,-5,-7,-4],'#fb8176');poly([8,-8,6,-5,8,-4],'#fb8176');
+  for(const s of [-1,1]){
+    if(sin(t*1.7)>.62)quad(s*4-1.6,-1,s*4,-3,s*4+1.6,-1,INK,1.2);
+    else oval(s*4,-1.2,1.15,1.7,INK);
+    line([s*7,2,s*12,1],INK,.8);line([s*7,3,s*12,4.6],INK,.8);
+    oval(s*1.7,2.8,2.3,1.65,MILK);
+  }
+  dot(0,1.3,1.1,BARK);pop();pop();
+}
+function dog(x,y,k=1,dir=1,t=0){
+  push(x,y,0,k*dir,k);oval(0,0,15.5,2.3,SHADOW);
+  push(-11,-8,.66*sin(t*8));oval(-2,-4,3,7,CREAM,INK,1.5,-.53);pop();
+  box(-12,-14,21,12,6,CREAM,INK);
+  for(const u of [-8,5])box(u-2.4,-6,6,6,2,CREAM,INK,1.3);
+  push(6,-17,.13*sin(t*3));
+  box(-7,2,14,5,2,CORAL,INK,1.04);bolt(3,6,1.7,GOLD);
+  oval(1,-2,9.7,9.3,CREAM,INK,1.46);
+  oval(-6.5,-3,4.4,8.4,'#ae6242',INK,1.25,.32);
+  oval(6,1,6.1,4.4,MILK,INK,1);
+  oval(10,-.4,2.9,2.2,INK);
+  dot(2,-4,1.45,INK);dot(2.5,-4.6,.4,MILK);
+  oval(5,4.4,1.6,2.2,'#ff8b86',BARK,.65);pop();pop();
+}
+
+
+// 園児でも表情を見分けられる丸い顔。浴室の人も初めから同じ家族の一人。
+const skins=['#ffcca0','#d58f64','#ffcca3','#edaa77','#af694c','#ffdab0','#e59b69','#ffbf91'];
+const hairColors=['#743934','#4d3035','#be5b30','#743532','#392a38','#874332','#4f3448','#512e36'];
+const tops=['#3eb8aa',CORAL,'#ffb637','#de73a4','#428ca9','#e29026','#7d6ac1','#f6ad83'];
+function head(id,t,relax=false,blinkTime=0,focus=0,surprised=false){
+  const skin=skins[id],hair=hairColors[id];
+  const edge=relax?tint(INK,'#2a192e',focus):INK;
+  if(id===3||id===5||id===6){
+    oval(-1,-1,13.2,13.8,hair,INK,1.3);
+    if(id===3||id===5)dot(-6,-11,6,hair,INK,1.2);
+    else for(const j of [-1,1])dot(j*10,-5,5.3,hair,INK,1.35);
+  }
+  for(const j of [-1,1])dot(10.7*j,1,2.6,skin,edge,1+.56*focus);
+  const face=relax?gradient(0,-6,0,11,'#ffe1ac',skin,'#ff976a'):skin;
+  oval(0,0,11.35,10.65,face,edge,1.35+.56*focus);
+  if(id===2||id===4||id===7){
+    // 入浴中の前髪は少し上げ、細めた目と眉の線に重ねない。
+    const curlY=j=>relax?-9.65+j*j*.5:-8.6+j*j*.76;
+    for(let j=-2;j<=2;j++)dot(j*4.1,curlY(j),relax?4.7:4.9,hair,edge,1+.56*focus);
+    for(let j=-2;j<=2;j++)dot(j*4.1,curlY(j)+.1,4.25,hair);
+    oval(-4.6,-10.4,2.1,1.05,'#ffffff3d');
+    if(relax)quad(-12,-7.3,-11,-10.1,-8.2,-10,'#ffcd8b',1.16);
+  }else{
+    art('M-11 1 Q-15 -12 -2 -13 Q13 -14 12 0 Q8 -8 5 -8 Q1 -4 -3 -5 L-2 -7 Q-5 -4 -9 -4Z',hair,INK,1.16);
+    quad(-7,-8,-4,-11,0,-11,'#ffcf9b69',1.35);
+  }
+  if(id===1){
+    art('M-9 -10 L-9 -14 C-16 -18 -9 -23 -5 -21 Q0 -27 5 -21 C12 -23 15 -15 9 -14 L9 -10Z',MILK,INK,1.14);
+    box(-9,-13,18,3.5,1,MILK,INK,1);
+    line([-4,-17,-3,-14],'#d0c2bc',.94);line([4,-17,3,-14],'#d0c2bc',.94);
+  }
+  const blink=relax?(blinkTime>.78&&blinkTime<.97)||sin(t*2.6)>.985:mod(t+id*.44,3.25)<.115;
+  for(const j of [-1,1]){
+    const x=4.4*j;
+    oval(j*7.5,3.7,2.65+.36*focus,1.65+.42*focus,relax?'#f56757ce':'#ec675b95');
+    if(surprised){
+      oval(x,.6,2.38,2.75,MILK);
+      oval(x,.45,1.48,2.12,INK);dot(x+.38,-.25,.53,MILK);
+      quad(x-1.94,-2.71,x,-4.63,x+1.94,-2.71,hair,1.06);
+    }else if(relax){
+      quad(x-2.29,.55,x,blink?-1.62:3.46,x+2.29,.55,edge,1.48+.45*focus);
+      quad(x-1.63,-1.89,x,-3.14,x+1.63,-1.89,hair,.96);
+      dot(j*8.17,3.12,.68,'#fff0bb');
+    }
+    else if(blink)quad(x-1.95,1,x,-.15,x+1.95,1,INK,1.3);
+    else{
+      oval(x,.75,1.23,1.75,INK);dot(x+.28,.14,.45,MILK);
+    }
+    if(id===0||id===4)dot(x,1,3.48,'#ffe8cc16',INK,1.03);
+  }
+  if(id===0||id===4)line([-1,1,1,1],INK,1.06);
+  if(surprised)oval(0,5.4,2.17,2.29,'#803140');
+  else if(relax&&(blinkTime>.74&&blinkTime<1.03||sin(t*2.5)>.9))oval(0,5.14,1.35,1.42,'#803140');
+  else if(relax)quad(-2.91,4.26,0,7.83,2.91,4.26,'#722637',1.49+.34*focus);
+  else quad(-2.38,4.25,.3,6.65,2.38,4.25,'#813842',1.14);
+}
+function book(t){
+  push(0,-12,.035*sin(t*2));
+  art('M-12 -6 Q-5 -6 0 -3 Q5 -6 12 -6 L11 4 Q4 4 0 6 Q-5 4 -11 4Z','#d94845',INK,1.2);
+  art('M-11 -7 Q-6 -8 0 -4 Q4 -8 11 -7 L10 -4 Q4 -4 0 -1 Q-4 -4 -10 -4Z',CREAM,INK,1);
+  const turn=ease((mod(t*.57,1)-.67)/.31);
+  poly([0,-3,10*cos(turn*PI),-7-7*sin(turn*PI),9*cos(turn*PI),-4-4*sin(turn*PI),0,-1],MILK,'#9b6f55',.69);
+  line([0,-2,0,5],INK,1.12);pop();
+}
+function resident(x,y,k,id,pose,m,dir=1){
+  const {t,jolt}=m;
+  const skin=skins[id],top=tops[id],breath=sin(t*3.1+id);
+  const seated=['read','keys','rest'].includes(pose);
+  const surprise=m.action&&id!==2?m.action.pulse*(.57+.43*m.action.slope):0;
+  const lean=surprise?surprise*m.action.dir*dir:0;
+  push(x,y,0,k*dir,k);
+  oval(0,-.7,11.7,2.14,SHADOW);
+  for(const j of [-1,1]){
+    const foot=j*(5+abs(jolt)*3)+(seated?4:0);
+    stick(j*4,-11,foot,-3,4.1,'#506584');
+    box(foot-3,-4,7.7,4.2,1.7,'#754335',INK,1.15);
+  }
+  push(0,-6+(seated?4:0)-4*surprise,-.33*jolt*dir+.025*breath+.28*lean);
+  const dy=breath*.55+abs(jolt)*1.6;
+  push(0,6+dy);
+  box(-8.3,-23,16.6,15.5,4.8,top,INK,1.36);
+  if(id===1||id===5||id===4){
+    line([-4.5,-22,-4.5,-15,5,-15,5,-22],CREAM,1.9);
+    box(-6,-17,12,9.5,2,CREAM,INK,.84);
+    line([-3,-13,3,-13],MAPLE,.88);
+  }else{
+    line([-6,-15,6,-15],CREAM,2.35);dot(0,-19,1,CREAM);
+  }
+  push(0,-32,.07*sin(t*2+id)+.13*jolt*dir);
+  head(id,t,false,0,0,surprise>.27);
+  if(surprise>0){
+    push(0,0,0,sign(lean),1);alpha(m.action.pulse);
+    for(const j of [-1,0,1]){
+      stick(16,-4+j*5,20+9*surprise,-6+j*11,3.2,'#fff173');
+    }
+    pop();
+  }
+  if(id===3){push(7,-8,0,.51);flower(0,0,1,GOLD);pop()}
+  pop();
+  function arm(j,u,v){
+    const s=j*7;
+    stick(s,-19,u,v,4.1,top);
+    dot(u,v,2.83,skin,INK,1);
+  }
+  const reach=jolt*6;
+  if(pose==='read'){
+    book(t);arm(-1,-10.5,-11);arm(1,10.5,-11);
+  }else if(pose==='cook'){
+    const lift=pow(max(0,sin(t*4.1)),3);
+    arm(-1,-10,-13+reach);arm(1,13,-17-lift*6);
+    push(14,-18-lift*6,-.12-lift*.44);
+    line([0,0,8,.8],INK,2.68);
+    art('M6 -1 L24 -1 Q23 5 15 5 Q8 5 6 -1Z','#61738a',INK,1.15);
+    oval(15,-2-5*lift,6.2,2.32,MILK,INK,.72);dot(16,-3-5*lift,1.96,GOLD);
+    pop();
+  }else if(pose==='paint'){
+    arm(-1,-10,-13);
+    const v=-22+sin(t*4)*5;
+    line([11,v+3,22,v-6],BARK,1.9);oval(22,v-6,2.35,1.48,CORAL,INK,.65,-.56);
+    arm(1,13,v);
+  }else if(pose==='keys'){
+    for(const j of [-1,1])arm(j,14+j*4,-16+sin(t*10+j)*1.6);
+  }else if(pose==='jump'){
+    arm(-1,-13,-25+breath*5);arm(1,13,-25+breath*5);
+  }else if(pose==='rest'){
+    arm(-1,-9,-13);arm(1,9,-13);
+    push(2,-15);
+    dot(6,-2,3,null,INK,1.2);box(-5,-6,10,8,2,MILK,INK,1.1);
+    oval(0,-5.5,4.3,1,'#945339');pop();
+  }else{
+    arm(-1,-10,-12-reach);arm(1,12+2*breath,-25+3*sin(t*4.2)-reach);
+  }
+  pop();pop();pop();
+}
+
+
+// 部屋別の壁紙、腰板、窓の割り付け。窓台の位置は洗濯物ロープの結び目にも使う。
+const interiors={
+  hall:   ['#b7e8cf','#58b4a3',[[89,27,36,36,'round'],[294,26,34,34,'round']]],
+  kitchen:['#ffdf9d','#73bdae',[[85,25,48,32,'grid'],[306,26,64,35,'grid']]],
+  kids:   ['#baddf3','#6ea0cf',[[161,28,55,36,'bay'],[329,28,50,36,'bay']]],
+  bedroom:['#f2c6d2','#bb88af',[[103,26,43,34,'curtain'],[245,26,50,34,'curtain']]],
+  studio: ['#ffd6a5','#8fbeac',[[132,28,40,40,'arch'],[251,28,37,40,'arch']]],
+  garden: ['#beebce','#7ac7a8',[[70,33,111,52,'glass'],[194,33,121,52,'glass'],[318,33,111,52,'glass']]],
+  music:  ['#e3c8e6','#9b8ac9',[[140,30,27,43,'tall'],[261,30,27,43,'tall'],[359,30,23,43,'tall']]],
+  bath:   ['#bbede7','#63c5c6',[[47,24,54,30,'frost'],[329,24,55,30,'frost']]]
+};
+function windowPath(w,h,kind){
+  const l=-w/2,r=w/2,u=-h/2,b=h/2;
+  if(kind==='round'){g.beginPath();g.arc(0,0,w/2,0,TAU)}
+  else if(kind==='arch'||kind==='tall'){
+    g.beginPath();g.moveTo(l,b);g.lineTo(l,u+w/2);g.arc(0,u+w/2,w/2,PI,TAU);g.lineTo(r,b);g.closePath();
+  }else if(kind==='bay'){
+    points([l,u+4,l+10,u,r-10,u,r,u+4,r,b-3,r-10,b,l+10,b,l,b-3]);g.closePath();
+  }else roundPath(l,u,w,h,kind==='frost'?5:2);
+}
+function windowPane(x,y,w,h,kind,night){
+  push(x,y);
+  const l=-w/2,r=w/2,u=-h/2,b=h/2;
+  windowPath(w,h,kind);
+  paint(night?gradient(0,u,0,b,'#ee9850','#ffe083','#fffcc6'):gradient(0,u,0,b,'#6bc9ea','#b3ecf2','#fff8c3'),BARK,5.2);
+  push();g.clip();
+  if(kind==='frost'){
+    fill(l,u,w,h,night?'#fff8cb88':'#e0ffff99');
+    for(let j=0;j<26;j++)dot(l+hash(37*j)*w,u+hash(j*9.2)*h,1.45,'#ffffff5d');
+    for(const [dx,dy] of [[-16,-8],[-10,7],[9,-5],[18,6]]){
+      oval(dx,dy,1.55,2.4,gradient(0,dy-2,0,dy+2,'#5593aa78','#efffff92'));
+      dot(dx-.47,dy-.8,.76,'#ffffff');
+    }
+  }else{
+    for(let j=0;j<6;j++)oval(l+w*j/5,b,10,h*(.13+.15*hash(j*3)),night?'#ffbd55':'#83cba0');
+    oval(l+w*.24,u+h*.28,w*.15,2.3,'#ffffffbb');
+  }
+  for(let j=0;j<3;j++)poly([l+j*35-20,b,l+j*35-9,b,l+j*35+21,u,l+j*35+10,u],'#fffdfc53');
+  const bars=kind==='glass'?5:kind==='grid'?3:kind==='bay'?3:2;
+  for(let i=1;i<bars;i++){
+    const t=kind==='bay'?(i===1?l+11:r-11):l+w*i/bars;
+    line([t,u,t,b],BARK,2.55);line([t-.26,u,t-.26,b],CREAM,1.26);
+  }
+  const cross=kind==='arch'?-3:kind==='glass'?-7:0;
+  line([l,cross,r,cross],BARK,2.46);line([l,cross-.3,r,cross-.3],CREAM,1.12);
+  if(kind==='frost')line([l,6,r,6],'#74bfc3',1.65);
+  pop();
+  windowPath(w,h,kind);paint(null,CREAM,2.66);
+  windowPath(w-2,h-2,kind);paint(null,'#885c49',.92);
+  if(kind!=='round')box(l-4,b-1,w+8,4,1.6,CREAM,BARK,1.09);
+  if(kind==='curtain'){
+    stick(l-6,u-3,r+6,u-3,2.1,MAPLE);
+    for(const j of [-1,1]){
+      push(j*r,0,0,j,1);
+      art('M-10 -18 L3 -18 Q4 -7 2 3 L6 19 Q-3 21 -7 18 L-2 3 Q-10 -6 -10 -18Z',cloth(-10,15,'#dc6578'),BARK,1.14);
+      quad(-5,-16,-4,-5,0,1,'#ffa294',1.7);line([-3,3,3,3],HONEY,2.6);
+      pop();
+    }
+  }
+  pop();
+}
+const wallCache=new Map();
+function wall(kind,lit){
+  const key=kind+(lit?'lit':'day');
+  if(wallCache.has(key))return wallCache.get(key);
+  const cv=paper(RW,RH,2.5,()=>{
+    const [paperColor,board,windows]=interiors[kind];
+    const shade=lit?tint(paperColor,'#ffc077',.36):paperColor;
+    fill(0,0,RW,RH,gradient(0,4,0,70,tint(shade,'#975239',.19),shade,tint(shade,'#fff5c8',.22)));
+    if(kind==='bath'||kind==='kitchen'){
+      for(let j=0;j<6;j++) for(let i=0;i<29;i++){
+        const x=i*14+(j%2?0:-7),y=j*12;
+        box(x,y,14,12,.75,hash(i+j*93)>.75?'#ffffff47':'#ffffff0a','#fff9de98',.93);
+        if((i+3*j)%7===0)shine(x+2,y+2,6,'#ffffff8c');
+      }
+    }else{
+      for(let i=0;i<25;i++){
+        fill(i*16,0,7,RH,'#ffffff24');
+        for(let j=0;j<3;j++){
+          const x=16*i+3.5,y=9+16*j+8*(i%2);
+          if(kind==='kids')star(x,y,2.8,'#fffed5c9');
+          else if(kind==='music'||kind==='bedroom')flower(x,y,.4,'#ffffff77');
+          else oval(x,y,1.7,3.2,'#ffffff64',null,0,-.54);
+        }
+      }
+    }
+    fill(0,47,RW,23,board);
+    for(let j=0;j<28;j++)line([j*14,48,j*14,66],'#6335424a',.96);
+    box(1,45,RW-2,3,1,CREAM,BARK,.9);
+    fill(0,65,RW,9,gradient(0,65,0,74,'#ac623a','#f8b65c','#ffe299'));
+    for(let j=0;j<17;j++)line([j*25,66,j*25-4,74],'#78413677',1);
+    for(const pane of windows)windowPane(...pane,lit);
+    fill(4,3,RW-8,8,gradient(0,3,0,11,'#542d4259','#542d4200'));
+    if(lit){
+      for(const [x,y,w] of windows)glow(x,y,w*1.08,'#ffdd7966');
+      fill(4,4,RW-8,RH-8,'#ffad4126');
+    }
+    // 壁と動かない家具は一枚にまとめ、昼用・点灯用を一度ずつ描く。
+    push();setClip(3,2,RW-6,RH-3,1.3);furniture[kind]();pop();
+  });
+  wallCache.set(key,cv);return cv;
+}
+function frame(kind){
+  const key=kind+'frame';
+  if(frameCache.has(key))return frameCache.get(key);
+  const facade=interiors[kind][1];
+  const cv=paper(RW+6,RH+6,2.5,()=>{
+    push(3,3);
+    for(const x of [0,RW-7]){
+      box(x,0,7,RH,1.6,facade,INK,1.9);
+      line([x+2,5,x+2,71],'#fff8cb',1.4);
+      for(let j=0;j<4;j++)line([x+1,15+j*14,x+6,15+j*14],INK,.8);
+    }
+    woodBoard(-1,-.4,RW+2,5.7,MAPLE,1.9);
+    woodBoard(-1,71.4,RW+2,6.9,WOOD,1.97);
+    for(const x of [2,RW-2])for(const y of [3,75]){
+      push(x,y,0,x<100?1:-1,y<10?1:-1);
+      poly([-2,-2,10,-2,10,1,3,1,3,8,-2,8],'#778694',INK,.95);
+      bolt(.4,.5,1.45);pop();
+    }
+    pop();
+  });
+  frameCache.set(key,cv);return cv;
+}
+const frameCache=new Map();
+function roomLight(i,phase){
+  return ease((phase-1.49-(i%5)*.11)/.49);
+}
+function pendant(x,len,k,m,col=CORAL){
+  push(x,4,-m.a+m.swing+.042*sin(m.t*2+x),k);
+  line([0,0,0,len],INK,1.65);
+  box(-3,len-4,6,5,1.2,HONEY,INK,1.2);
+  if(m.light>0){
+    push();alpha(m.light);
+    glow(0,len+9,42,'#ffe674ce');
+    poly([-7,len+5,7,len+5,28,len+49,-28,len+49],'#fff4a03d');pop();
+  }
+  dot(0,len+6,4,m.light>.45?'#fffcd8':'#ffe092',BARK,1.1);
+  artLamp(0,len,col);pop();
+}
+function artLamp(x,y,col){
+  push(x,y);
+  art('M-11 6 Q-9 -2 0 -2 Q9 -2 11 6Z',col,INK,1.24);
+  quad(-6,1,-4,-1,-1,-1,CREAM,1.15);
+  box(-11,5,22,2.6,1.1,CREAM,INK,1);pop();
+}
+
+
+// 家具の小さな共通部品。杢目、陶器の縁、脚の先まで描く。
+function woodBoard(x,y,w,h,col=MAPLE,stroke=1.3){
+  push(x,y);
+  box(0,0,w,h,1.8,gradient(0,0,0,h,tint(col,CREAM,.58),col,tint(col,BARK,.44)),INK,stroke);
+  line([2,1.22,w-2,1.22],'#ffe8a8af',1.18);
+  // 繊維は長手方向へ。節の周りだけ、木目を上下に分けて流す。
+  const n=max(1,floor(w/85)),span=w/n;
+  for(let i=0;i<n;i++){
+    const l=span*i+3,r=span*(i+1)-3,u=mix(l,r,.32+.34*hash(19*i+w)),v=h*.61;
+    const knot=min(4.5,span*.073);
+    bez(l,v+.38,u-knot*2,v+.32,u-knot*1.5,v-1.5,u,v-1.35,'#7a392969',.85);
+    quad(u,v-1.35,u+knot*2.1,v+.76,r,v-.12,'#7a392969',.85);
+    oval(u,v,knot,.71,'#77362a80');
+    quad(l,v+.35,u,v+1.65,r,v+.2,'#ffdb8d80',.69);
+  }
+  pop();
+}
+function cloth(x,w,col){
+  const shade=tint(col,'#784557',.28),light=tint(col,MILK,.36);
+  return gradient(x,0,x+w,0,shade,light,col,tint(col,shade,.64),light,col,shade);
+}
+function rug(x,y,w,col){
+  oval(x,y,w*.52,4.5,SHADOW);
+  oval(x,y-.6,w*.5,4.35,col,BARK,.93);
+  oval(x,y-.8,w*.425,2.68,null,CREAM,1.21);
+  for(let j=-2;j<=2;j++){
+    line([x-w*.5,y+j,x-w*.5-3,y+j*1.75],CREAM,.89);
+    line([x+w*.5,y+j,x+w*.5+3,y+j*1.75],CREAM,.89);
+  }
+}
+function stool(x,y,w,h,col=MAPLE){
+  for(const j of [-1,1])stick(x+j*w*.29,y-h+2,x+j*w*.38,y-1,2.6,WOOD);
+  line([x-w*.3,y-h*.46,x+w*.3,y-h*.46],BARK,1.64);
+  if(col===MAPLE)woodBoard(x-w/2,y-h,w,5.6,col);
+  else box(x-w/2,y-h,w,4.8,2,cloth(x-w/2,w,col),INK,1.2);
+}
+function chair(x,y,s,dir=1){
+  push(x,y,0,dir*s,s);
+  stick(-8,-2,-11,-33,2.75,WOOD);
+  box(-12,-32,18,10,3.3,MAPLE,INK,1.3);line([-8,-28,1,-28],CREAM,1.1);
+  stool(0,0,22,16,CORAL);pop();
+}
+function table(x,y,w,h,col=MAPLE){
+  for(const j of [-1,1]){
+    stick(x+j*(w*.5-8),y-h+4,x+j*(w*.5-5),y-1,3.5,WOOD);
+  }
+  box(x-w*.45,y-h+2,w*.9,5,1.8,WOOD,INK,1.13);
+  woodBoard(x-w*.5,y-h,w,5.3,col,1.43);
+}
+function vessel(x,y,k,col,kind=0){
+  push(x,y,0,k);
+  if(kind===0){
+    art('M-4 -14 L4 -14 L3 -10 Q12 0 0 0 Q-12 0 -3 -10Z',col,INK,1.1);
+    oval(0,-14,4.4,1.26,CREAM,INK,.8);quad(-3,-8,-5,-4,-3,-3,MILK,1.1);
+  }else{
+    if(kind===1)dot(5,-5,3,null,BARK,1.93);
+    art('M-6 -9 L6 -9 Q6 0 2 0 L-2 0 Q-6 0 -6 -9Z',col,INK,1.14);
+    oval(0,-9,6,1.57,kind===1?'#97513b':MILK,INK,.81);line([-3,-6,-2,-3],MILK,1.09);
+  }
+  pop();
+}
+function cushion(x,y,w,h,col,a=0){
+  push(x,y,a);
+  box(-w/2,-h/2,w,h,h*.39,gradient(0,-h/2,0,h/2,tint(col,MILK,.5),col,tint(col,'#733a53',.36)),INK,1.28);
+  box(1.7-w/2,1.7-h/2,w-3.4,h-3.4,h*.29,null,'#fff6da80',.86);
+  oval(0,.8,2.35,1.06,'#fff8de6b');oval(0,0,1.94,1.06,'#68405265');pop();
+}
+function globe(x,y,k,m,lamp=false){
+  push(x,y,0,k);
+  if(lamp&&m.light>.01){push();alpha(m.light);glow(0,-17,28,'#ffde6dbb');pop()}
+  stick(0,-1,0,-7,2.9,MAPLE);
+  box(-8,-3,16,3,1.38,WOOD,INK,1);
+  arc(0,-16,12,-1.45,1.85,BARK,1.78);
+  push(0,-16,-.32);
+  dot(0,0,9.83,lamp&&m.light>.4?'#ffe59b':'#55abd5',INK,1.33);
+  push();g.clip();
+  for(let j=0;j<4;j++){
+    const n=mod(j*12+m.t*1.67,48)-24;
+    poly([n-5,-7,n+1,-8,n+5,-3,n+1,-1,n+3,3,n,7,n-3,2,n-3,-2,n-6,-3],lamp&&m.light>.4?'#ec9653':'#a7d95a');
+  }
+  oval(0,0,5,10,null,'#ffffff6b',.7);line([-10,0,10,0],'#ffffff7f',.73);
+  pop();arc(0,0,7.7,-2.71,-1.85,'#fffaca',1.44);pop();pop();
+}
+function picture(x,y,w,h,col){
+  push(x,y);box(-w/2,-h/2,w,h,2.2,CREAM,BARK,1.27);
+  setClip(2-w/2,2-h/2,w-4,h-4,.5);
+  fill(-w/2,-h/2,w,h,col);
+  dot(-w*.2,-h*.17,h*.17,'#fffacc');
+  oval(w*.25,h*.48,w*.55,h*.52,'#4fa294');
+  oval(-w*.32,h*.5,w*.56,h*.38,'#91b957');pop();
+}
+function sideLamp(x,y,k,m){
+  push(x,y,0,k);
+  if(m.light>.01){push();alpha(m.light);glow(0,-16,40,'#ffe275e0');pop()}
+  oval(0,-1,7.3,2.43,WOOD,INK,1.27);stick(0,-3,0,-16,2.63,MAPLE);
+  poly([-6,-25,6,-25,11,-13,-11,-13],m.light>.4?'#ffec92':'#ff9670',INK,1.23);
+  line([-3,-23,-5,-15],CREAM,1.2);
+  dot(0,-26,1.86,GOLD,INK,.83);pop();
+}
+
+
+// 玄関ホール兼リビング。丸窓、コート掛け、観葉植物、ソファで読書、ローテーブルとラグ。
+function hallFurniture(){
+  box(15,12,42,58,4,WOOD,INK,1.75);
+  box(19,16,34,53,3,'#549f99',BARK,1.18);
+  oval(36,32,10.7,11.6,'#9ce2e9',CREAM,3);
+  line([36,22,36,43],CREAM,1.9);line([26,32,46,32],CREAM,1.9);
+  box(24,48,24,17,2,null,'#276967',1.64);bolt(48,44,2.5);
+  box(15,67,40,4,1.6,'#dc6746',BARK,1.07);
+  stick(68,69,68,20,2.7,MAPLE);
+  line([59,26,62,31,68,33,76,28,77,25],BARK,2.4);
+  for(const j of [-1,1])stick(68,61,68+j*7,69,1.74,MAPLE);
+  picture(167,21,33,24,'#8acddd');
+  picture(200,20,18,16,'#ffa47c');
+  rug(201,68,139,'#44aaa9');
+  for(const x of [123,206])stick(x,57,x,68,4,WOOD);
+  box(118,34,98,31,9,'#cb4c4b',INK,1.65);
+  for(let j=0;j<3;j++){
+    box(121+30*j,35,30,22,5.7,'#f2705c',INK,1.13);
+    oval(136+30*j,44,1.8,1.48,'#ac4343');
+  }
+  box(120,52,93,12,5.2,'#ff8866',INK,1.28);
+  for(const x of [113,206])box(x,46,14,18,5.1,'#ef6453',INK,1.38);
+  cushion(134,47,17,15,'#ffbf37',-.22);cushion(193,48,17,15,TEAL,.23);
+  table(236,70,54,15);
+  vessel(225,55,.83,MILK,1);vessel(249,55,.78,'#5a99c3');
+  flower(249,41,.78,CORAL);
+  box(305,48,40,21,2.1,MAPLE,INK,1.35);
+  for(let i=0;i<2;i++){box(308,50+i*9,34,7,1.2,'#f4c477',BARK,1);bolt(325,54+i*9,1.4)}
+}
+function hallRoom(m){
+  const t=m.t;
+  push(65,31,-m.a*.59+.35*m.swing);
+  art('M-3 0 L3 0 L9 7 L6 10 L4 8 L6 23 L-7 23 L-5 9 L-9 11 L-10 7Z','#df5148',INK,1.12);
+  line([0,2,0,22],CREAM,1.07);pop();
+  pot(97,70,.99,0,t);
+  resident(164,64,.93,0,'read',m);
+  pendant(244,15,1.12,m,'#f6af31');
+  dog(282,70,.88,-1,t);
+  sideLamp(326,47,.83,m);
+  pot(363,70,1.17,2,t,TEAL);
+}
+// 台所・ダイニング。コンロと鍋、冷蔵庫、格子窓、食器棚、吊りフライパン三つ。
+function kitchenFurniture(){
+  box(12,11,39,59,6,'#e85842',INK,1.73);
+  box(14,13,35,21,4,'#f78058',null);shine(17,15,16);
+  line([12,35,51,35],INK,1.55);
+  for(let j=0;j<2;j++)stick(43,23+j*17,43,29+j*17,1.9,CREAM);
+  dot(22,25,3.45,TEAL,INK,.92);star(30,44,4.2,GOLD,BARK,.89,.23);
+  box(56,47,130,22,2.56,'#57b9aa',INK,1.41);
+  for(let j=0;j<5;j++){
+    box(58+j*25.5,50,23,17,2,'#80d1bc','#266567',1.1);
+    line([66+j*25.5,53,73+j*25.5,53],BARK,1.85);
+  }
+  box(54,43,135,5.2,2,CREAM,INK,1.43);
+  oval(82,44,14,2.1,'#5c8b9c',INK,1.03);
+  bez(73,42,71,30,81,31,81,37,INK,3.7);bez(73,42,71,30,81,31,81,37,MILK,1.96);
+  box(144,48,39,21,1.8,'#6c8493',INK,1.26);
+  box(148,54,30,11.6,1.9,'#403c52',INK,1.24);
+  for(let j=0;j<4;j++)bolt(150+j*8.4,51,1.54,j%2?CREAM:CORAL);
+  line([150,42,180,42],INK,3);
+  box(155,33,22,9.4,3.1,CORAL,INK,1.18);
+  line([151,35,181,35],INK,2);box(153,31,26,3.6,1.6,CREAM,INK,1.09);dot(166,30,2.26,INK);
+  box(194,13,44,56,2.07,WOOD,INK,1.46);
+  box(198,16,36,33,2,'#673f39',INK,1);
+  for(let j=0;j<2;j++){
+    for(let i=0;i<3;i++)vessel(204+i*11.3,31+j*15,.7,choose([MILK,'#f48e6e','#b5e5da'],i+j),j?2:1);
+    box(196,31+j*15.5,40,3.41,1,MAPLE,BARK,.86);
+  }
+  for(let i=0;i<2;i++){box(197+i*19,52,18,15,1.5,HONEY,BARK,1.06);bolt(209+i*11,59,1.39)}
+  chair(258,70,.98);chair(333,70,.98,-1);
+  table(295,70,69,24);
+  box(274,45,42,11,1.22,'#fb7760',INK,.94);
+  for(let j=0;j<6;j++)fill(276+j*7,45,3,11,'#ffdfbb91');
+  fill(274,49,42,3,'#fff9cf98');vessel(295,45,1.3,TEAL,2);
+  for(let j=0;j<3;j++)dot(290+5*j,32-3*(j%2),4,j===0?LEAF:j===1?CORAL:GOLD,BARK,.87);
+  vessel(315,45,.78,MILK,1);
+}
+function kitchenRoom(m){
+  const t=m.t;
+  for(let i=0;i<2;i++){
+    const f=mod(t*.83+i*.5,1);
+    push(172,30,-m.a);alpha(sin(PI*f));quad(0,-f*17,3,-f*17-3,-1,-f*17-6,MILK,1.78);pop();
+  }
+  line([114,8,179,8],BARK,2.24);
+  for(let j=0;j<3;j++){
+    push(122+23*j,8,-m.a+sin(t*2+j)*.036+m.swing*(1+j*.12));
+    const len=j===1?11:9;
+    line([0,0,0,len],INK,2.5);bolt(0,1,1.48);
+    dot(0,len+4,6.4,j===1?'#cc643f':'#536782',INK,1.26);
+    arc(0,len+4,4,.46,2.76,CREAM,.93);pop();
+  }
+  resident(112,70,.81,1,'cook',m);
+  pendant(265,14,.95,m,TEAL);cat(361,70,.92,-1,t);
+}
+
+
+// 子ども部屋。二段ベッドとはしご、木馬、積み木棚、犬のぬいぐるみ、地球儀、三角ガーランド、出窓。
+function horse(x,y,angle){
+  push(x,y,angle);
+  quad(-24,-4,0,4,24,-4,BARK,4.1);quad(-24,-5,0,3,24,-5,HONEY,2.21);
+  for(const j of [-1,1])stick(j*9,-15,j*14,-2,3,MAPLE);
+  bez(-13,-17,-22,-25,-18,-9,-23,-11,BARK,3.71);
+  oval(0,-15,15,7.83,'#e8a952',INK,1.24);
+  art('M5 -16 Q6 -30 12 -34 L14 -30 Q23 -30 24 -23 Q23 -19 16 -21 L14 -12Z','#f2bb69',INK,1.3);
+  dot(16,-26,1.3,INK);
+  line([9,-29,5,-24,5,-20],WOOD,2.64);
+  box(-9,-23,15,6.1,2,CORAL,INK,1.14);
+  pop();
+}
+function kidsFurniture(){
+  for(const x of [17,111]){
+    stick(x,18,x,69,4.5,MAPLE);bolt(x,17,3.4);
+  }
+  for(const y of [36,63]){
+    box(19,y-6,90,8,2.5,CREAM,INK,1.2);
+    box(43,y-7,66,10,3.1,y===36?TEAL:'#e97560',INK,1.1);
+    for(let j=0;j<6;j++)dot(49+j*10,y-3,1.45,HONEY);
+    box(14,y,100,5.24,1.7,MAPLE,INK,1.24);
+    cushion(32,y-7,18,6.2,MILK,-.08);
+  }
+  line([18,25,34,25,34,35],BARK,2.8);line([76,35,76,25,90,25],BARK,2.8);
+  for(const x of [90,103])stick(x,33,x+4,69,2.53,HONEY);
+  for(let j=0;j<5;j++)stick(91+j*.73,39+j*6,103+j*.73,39+j*6,1.51,MAPLE);
+  rug(167,68,82,'#ed7260');
+  box(210,35,64,34,2,'#e39d57',INK,1.45);
+  for(let row=0;row<2;row++){
+    for(let col=0;col<3;col++){
+      const x=213+20*col,y=38+15.1*row;
+      box(x,y,18,13,1.1,'#835041',INK,.92);
+      for(let j=0;j<2;j++)box(x+1.4+j*8,y+5,7.56,7.35,1.11,choose(paintBox,j+col*3+row),INK,.8);
+      if(col===row)poly([x+4,y+5,x+9,y,x+14,y+5],GOLD,INK,.73);
+    }
+  }
+  poly([227,34,235,23,244,34],CORAL,INK,1.24);dot(256,29,5.2,GOLD,INK,1.1);
+  cushion(351,66,39,9.3,'#ff966e');dog(348,62,1.04,-1,0);
+  quad(111,7,201,28,296,6,INK,1.4);
+}
+function kidsRoom(m){
+  const t=m.t,jump=abs(sin(t*3.57));
+  resident(57,34-5*jump,.51,2,'jump',m,-1);
+  dog(67,57,.67,1,t);
+  const roll=clamp((m.lockAngle||0)/.021,-1,1)*ease(m.age/.95);
+  horse(157+12*roll+4.3*m.jolt,68,.085*sin(t*4)+.24*m.jolt);
+  globe(304,68,1.14,m);
+  for(let j=0;j<10;j++){
+    const f=(j+.52)/10;
+    push(111+185*f,7+41*f*(1-f)-f,-m.a*.56+.09*sin(t*2+j)+m.swing*.6);
+    poly([-6,0,6,0,0,10+j%2],choose(paintBox,j),INK,.85);pop();
+  }
+  pendant(362,10,.87,m,GOLD);
+  // 落ち着くと傾斜の低い壁のそばに留まるボール。
+  let bx=mix(190,roll<0?17:371,abs(roll))+m.jolt*5,by=65.3-abs(m.jolt)*4;
+  if(m.action){
+    // 壁際から一度だけ跳ね上げ、傾きが急なほど長く転がって戻る。
+    const {u,slope,dir}=m.action,up=clamp(u/.33),down=clamp((u-.33)/.67);
+    bx-=dir*(34+96*slope)*up*(2-up)*(1-down*down);
+    by-=(12+9*slope)*sin(PI*clamp(u/.49));
+    glow(bx,by,17,'#fff595bb');
+  }
+  push(bx,by,bx*.14);
+  dot(0,0,6.1,GOLD,INK,1.2);
+  arc(0,0,4.44,-1.6,1.59,CORAL,2.57);line([0,-5,0,5],MILK,1.3);pop();
+}
+// 寝室。ふかふかベッド、枕とパッチワーク布団、サイドテーブル、スタンドライト、洋服タンス、カーテン窓。
+function bedroomFurniture(){
+  box(13,12,57,57,3,'#9a5444',INK,1.62);
+  box(10,9,63,6,2.4,'#cf7953',INK,1.3);
+  for(const x of [16,42]){
+    box(x,17,25,38,2.56,'#cd7e57',BARK,1.23);
+    box(x+3,20,19,32,2.07,null,HONEY,1);
+    bolt(x===16?36:47,39,1.91);
+  }
+  box(16,57,51,9,1.1,'#de905a',INK,.9);bolt(42,61,1.46);
+  table(99,69,37,21);
+  rug(202,68,131,'#a379af');
+  for(const x of [129,252]){stick(x,69,x,39,4.4,WOOD);bolt(x,37,3.5)}
+  box(126,26,19,34,7,'#cc765e',INK,1.4);
+  box(129,45,125,18,6.4,MILK,INK,1.61);
+  cushion(145,42,26,11,CREAM,.09);cushion(159,45,19,9,MILK,-.08);
+  picture(191,20,28,19,'#a1b5ed');
+  table(286,69,40,19);vessel(284,50,.85,TEAL);
+  flower(283,34,.86,CORAL);
+  cushion(343,66,56,9,'#9d73bb');
+}
+function bedroomRoom(m){
+  const t=m.t;
+  sideLamp(99,48,1.03,m);
+  resident(173,58,.9,3,'read',m);
+  push(155,49+sin(t*3)*.44);
+  box(0,0,93,16,3,'#ea655d',INK,1.33);
+  for(let i=0;i<8;i++)for(let j=0;j<2;j++){
+    const x=1+i*11.35,y=1+7*j;
+    box(x,y,11.35,7,1.01,choose(['#ef7f70','#ffcf74','#66bdb7','#fc9f74','#cc6591'],i*3+j),'#a64a52',.64);
+    if((i+j)%2)dot(x+5.57,y+3.48,1.45,CREAM);
+  }
+  box(.6,.6,91.8,14.8,2.8,gradient(0,0,0,16,'#fff6da86','#fff6da00','#87385063'));
+  pop();
+  woodBoard(127,62,129,5.1,MAPLE,1.18);
+  pendant(297,13,.99,m,'#d74772');
+  cat(343,61,1.05,-1,t,MILK);
+}
+
+
+// 書斎・アトリエ。本棚、イーゼルとキャンバス、デスク、回転椅子、地球儀ランプ、アーチ窓。
+function studioFurniture(){
+  box(12,10,84,59,2.2,WOOD,INK,1.54);
+  for(let j=0;j<3;j++){
+    const y=13+18*j;
+    box(16,y,76,15.6,1.32,'#764431',INK,1.11);
+    for(let i=0;i<13;i++){
+      const x=17+5.72*i,h=9.39+hash(i+j*9)*5.39;
+      push(x,y+15,i===11 ? .22:0);
+      box(0,-h,5.4,h,1,choose(paintBox,3*i+4*j),INK,.8);
+      line([1,-h+2.26,4,-h+2.26],CREAM,.86);
+      if(i%2)line([1,-3.42,4,-3.42],HONEY,.78);
+      pop();
+    }
+    box(13,y+15,82,3,1,MAPLE,BARK,.81);
+  }
+  table(149,69,85,23);
+  for(let i=0;i<3;i++)box(148+2*(i%2),42-i*4,19,4,1.2,choose(paintBox,i+3),INK,.74);
+  vessel(177,46,.91,CORAL,2);
+  for(let j=-1;j<=1;j++)line([177+j*2,41,177+j*5,31],choose([CORAL,TEAL,INK],j),1.7);
+  rug(294,69,102,'#f4af50');
+  for(const j of [-1,1])stick(303,12,303+j*20,69,3.1,MAPLE);
+  stick(303,11,303,67,2.1,HONEY);
+  picture(302,32,46,34,'#7fcce0');
+  push(306,37,0,.63);
+  box(-8,-9,16,11,1,MILK,BARK,1.45);
+  poly([-12,-9,0,-19,12,-9],CORAL,INK,1.54);box(-2,-5,4,7,.5,WOOD);pop();
+  box(275,49,54,4,1.3,MAPLE,BARK,1.2);
+}
+function studioRoom(m){
+  const t=m.t;
+  globe(127,46,1.1,m,true);
+  const swivel=sin(t*1.64);
+  stick(199,67,199,51,2.9,BLUE);line([188,68,199,64,212,68],INK,2.42);
+  for(const x of [189,211])dot(x,68,2.18,INK);
+  stick(207+swivel*2,53,208+swivel*2,32,1.88,BLUE);
+  cushion(199,52,27,7.4,'#257e87');
+  cushion(202+swivel*4,34,23,14,'#36b4aa');
+  pendant(216,13,.87,m,'#dc7048');
+  resident(263,70,.96,4,'paint',m);
+  pot(355,70,1.23,0,t,'#cc633f');
+}
+// サンルーム・温室。大小五鉢のほかに吊りプランター、じょうろ、揺り椅子、ガラス張り連窓。
+function gardenFurniture(){
+  table(75,70,66,17);
+  rug(196,69,73,'#87b548');
+  push(262,69);
+  oval(-9,-12,8,7.53,null,INK,3.6);oval(-9,-12,8,7.53,null,HONEY,1.63);
+  poly([8,-12,24,-22,26,-19,8,-4],GOLD,INK,1.31);
+  oval(25,-21,2.36,5.51,MAPLE,INK,1.13,-.7);
+  box(-11,-18,23,18,3.41,'#f8a531',INK,1.44);box(-12,-19,25,4,1.91,HONEY,INK,1.26);
+  flower(0,-9,.84,CREAM);pop();
+}
+function gardenRoom(m){
+  const t=m.t;
+  pot(30,70,1.21,2,t,'#ce633b');pot(60,53,.77,3,t,'#639ac6');
+  pot(89,53,.89,0,t,'#ef9a35');pot(125,70,.87,1,t);
+  for(const x of [147,312]){
+    push(x,4,-m.a+m.swing*.83+.055*sin(t*2+x));
+    line([-9,27,0,1,9,27],BARK,1.2);
+    pot(0,39,.76,0,t,'#ce6943');
+    for(let i=0;i<4;i++){
+      const j=i%2?-1:1;
+      quad(0,24,j*16,20,j*10,36+i*2,PINE,1.18);
+      leaf(10*j,34+i*2,2+j*.7,.6,i%2?LEAF:'#87c860');
+    }
+    pop();
+  }
+  push(198,67,.113*sin(t*2.27)+m.jolt*.085);
+  for(const j of [-1,1]){
+    stick(0,-12,j*18,0,2.94,MAPLE);
+    stick(j*11,-11,j*17,-2,2.52,WOOD);
+  }
+  stick(-12,-14,-21,-44,3,MAPLE);
+  cushion(-16,-27,10,31,'#f5a754',-.31);
+  cushion(0,-13,33,8.44,'#ffc96a');
+  resident(0,-5,.99,5,'rest',m);
+  line([-13,-14,-13,-20,14,-20,14,-15],BARK,2.19);
+  quad(-27,-4,0,6,26,-4,INK,5.1);quad(-27,-4,0,6,26,-4,MAPLE,2.81);
+  pop();
+  pot(349,70,1.32,3,t,TEAL);
+  bird(312,69,.84,-1,t,0);pendant(236,13,.86,m,TEAL);
+}
+
+
+// 音楽と猫の部屋。アップライトピアノ、丸椅子、レコード蓄音機、キャットタワー、クッション、縦長窓。
+function musicFurniture(){
+  box(16,17,90,52,2.72,'#683b3c',INK,1.65);
+  box(14,14,94,6,2.42,'#b86a40',INK,1.42);
+  box(20,22,82,16.5,2.73,'#9e5036',INK,1);
+  box(23,25,76,10.7,1.38,null,MAPLE,1.04);
+  flower(61,30,.68,GOLD);
+  box(13,40,97,10,1.15,'#4f3340',INK,1.27);
+  for(const x of [21,97])stick(x,51,x,69,3.57,WOOD);
+  box(33,53,51,12,1.66,'#8c4932',BARK,.96);
+  for(let j=-1;j<=1;j++)oval(59+j*6,66,2,3.6,HONEY,INK,.91);
+  stool(122,70,24,13,'#da584b');
+  rug(203,69,76,'#dc6a69');table(198,69,52,17);
+  box(177,40,42,12,2.3,WOOD,INK,1.4);box(180,43,36,6.27,1.3,MAPLE,BARK,1);
+  oval(198,39,17,3.45,'#393043',INK,1.13);oval(198,39,7,1.69,'#ff8a62');
+  bez(214,40,216,29,210,30,201,24,INK,6.4);bez(214,40,216,29,210,30,201,24,GOLD,3.7);
+  cushion(256,65,39,10,'#e298b1',-.05);
+  box(285,65,57,5,2.04,'#d59365',INK,1.28);
+  for(const x of [296,325]){
+    const h=x===296?27:43;
+    box(x-3,h,7,65-h,2.25,'#ffdfa4',INK,1.16);
+    for(let j=h+3;j<65;j+=5)line([x-3,j,x+4,j+2],WOOD,.81);
+    box(x-15,h-2,31,4.72,1.87,'#9e6581',INK,1.18);
+  }
+  box(309,21,34,22,4.1,'#e8a778',INK,1.27);dot(326,33,7,'#653d46',BARK,1.17);
+}
+function musicRoom(m){
+  const t=m.t;
+  for(let j=0;j<20;j++){
+    const down=sin(t*9+j*4)>.97;
+    box(16+4.53*j,40,4.36,down?6.4:8.45,.65,down?'#efcc9a':MILK,INK,.61);
+  }
+  for(let j=0;j<19;j++)if(j%7!==2&&j%7!==6)fill(18.9+j*4.53,40,2.41,5.66,INK);
+  resident(119,64,.98,6,'keys',m,-1);
+  dot(198+cos(t*4.65)*12,39+sin(t*4.65)*2.52,1.18,CREAM);
+  push(203,25,.052*sin(t*6));
+  art('M2 0 Q-12 -3 -17 -16 L-25 7 Q-10 3 -2 6Z','#ffc545',BARK,1.3);
+  oval(-21,-4,6.14,12.79,'#ff9c38',INK,1.32,.35);
+  oval(-21,-4,3.85,10,'#a65432',HONEY,1.15,.35);pop();
+  pendant(234,15,.93,m,'#ed705a');
+  cat(252,60,.78,1,t,MILK);
+  cat(295,25,.67,-1,t,'#f69a3f');
+  push(340,44,-m.a+.32*sin(t*3.38)+m.swing);line([0,0,0,10],BARK,1.3);dot(0,12,4,CORAL,INK,1.09);pop();
+  pot(365,70,.59,1,t);
+}
+
+
+// 浴室。器と水面を別の座標系で描く。水面の高さは低いほうの縁より下。
+const TUB_X=194,TUB_Y=44.1,SEAT=-6.5;
+const tubShell='M-71 -18 Q-69 14 -55 21 Q0 28 55 21 Q69 14 71 -18Z';
+const tubInside='M-66 -15 L66 -15 Q64 12 51 16 Q32 20 0 19 Q-32 20 -51 16 Q-64 12 -66 -15Z';
+const tubPath=new Path2D(tubInside);
+function surfaceLevel(a){
+  return max(-3.4,-16*cos(a)+64*abs(sin(a))+2.1);
+}
+function waveAt(x,age){
+  if(age<0||age>=.81)return 0;
+  // 顎の下は体が波を遮る。肩の両脇とアヒルのところでは大きく揺れる。
+  const reach=.31+.69*ease((abs(x-SEAT)-4)/16);
+  return reach*4.4*pow(1-age/.81,2)*sin(age*17.4)*sin(.089*x-9.1*age);
+}
+function bather(t,age,focus){
+  // 入浴する人は吊り上げ中から肩まで浸かっている。着地後に出現させない。
+  const sigh=.55*sin(t*2.53),edge=tint(INK,'#2d1a32',focus);
+  push(0,sigh);
+  oval(0,2,20,9,gradient(0,-6,0,11,'#ffdb9a','#f59869','#bd6861'),edge,1.48+.48*focus);
+  for(const j of [-1,1])oval(16*j,1.44,5,3.25,skins[7],edge,1.21+.38*focus);
+  push(0,-12.05,.028*sin(t*1.9),1.15+.2*focus,1.13+.02*focus);
+  head(7,t,true,age,focus);
+  push(0,-9.75,.044*sin(t*3.69)+.045*visibleTime(age,26));
+  // ふっくら折った手ぬぐいの、重なったところにだけ影を入れる。
+  art('M-8 -3 Q-12 1 -8 2 Q0 3 8 2 Q12 0 8 -3Z',gradient(0,-3,0,3,MILK,'#fffeeb','#9dc8ca'),edge,1.23);
+  art('M-7 -5 Q-2 -6 6 -5 C10 -5 10 -1 7 -1 Q0 0 -7 -1 Q-10 -2 -7 -5Z',cloth(-8,16,MILK),edge,1.12);
+  for(const s of [-1,1])line([5.6*s,-4.7,5.2*s,-1.33],TEAL,1.42);
+  quad(-6,.43,0,1.27,6,.43,'#68c0c6',.96);pop();pop();
+  pop();
+}
+function ripple(x,y,u,r){
+  if(u<=0||u>=1)return;
+  const w=r*(.36+.64*u),h=1.12+u*1.46;
+  push(x,y+1.9);alpha(sin(PI*u));
+  oval(0,.79,w,h,null,'#13679299',1.3);
+  oval(0,0,w,h,null,'#f0ffff',1.24);
+  quad(-w*.57,2.6,0,4.83,w*.57,2.6,'#bfffff',.93);
+  pop();
+}
+function bathWater(a,t,age,focus,level,dx,dy){
+  // 傾いた器で先に切り抜き、バネ揺れを含む角度を打ち消して水平に戻す。
+  push();g.clip(tubPath);g.rotate(-a);
+  const edge=[-84,level];
+  if(age>=0&&age<.81){
+    for(let j=-81;j<84;j+=3)edge.push(j,level+waveAt(j,age));
+  }
+  edge.push(84,level);
+  // 浅いところは肩と器の内側が透ける。反射と波紋も湯面より上には描かない。
+  push();
+  poly(edge.concat([84,70,-84,70]),gradient(0,level,0,level+27,'#65fff595','#1ccadeba','#128fc8da','#1566a0ef'));
+  g.clip();
+  oval(SEAT,level+4,19,5.3,'#167e9d40');
+  oval(dx,dy+1.1,9.2,3,'#ffe67794');
+  push();alpha(.46+.54*focus);
+  const sheen=gradient(0,level-1,0,level+19,'#f7ffffb8','#c3fff761','#a8ffff00');
+  for(const x of [-46+3*sin(t*1.37),45+4*cos(t*1.15)]){
+    poly([x-5,level-5,x+7,level-5,x-6,level+22,x-18,level+22],sheen);
+    poly([x+10,level-5,x+14,level-5,x+1,level+22,x-3,level+22],sheen);
+  }
+  pop();
+  for(let j=0;j<9;j++){
+    const x=mod(37*j+t*3,137)-68,y=level+6+mod(13*j-t*2.4,18);
+    if(j%3)line([x,y,x+4.1+2.3*sin(t+j),y],'#dafdff9e',1.16);
+    else dot(x,y,1.73,null,'#e8fff6a6',.93);
+  }
+  if(focus>0){
+    push();alpha(focus);
+    ripple(dx,dy,mod(t*.88,1),18);
+    ripple(SEAT-17,level+waveAt(SEAT-17,age),mod(t*.81+.47,1),14);
+    if(age>=0)ripple(SEAT,level,age/.92,39);
+    for(const x of [-39,14])sparkle(x,level+4.15,3.6+1.42*sin(t*4+x));
+    pop();
+  }
+  pop();
+  // 落下中も静水時も両端の高さは同じ。表層の白い反射の下に青の影を残す。
+  line(edge,'#105c86',3.17+focus*.86);
+  line(edge,'#f6ffff',1.8+focus*.56);
+  pop();
+}
+function porcelainBath(m){
+  const {a,t,focus}=m,age=m.fixed?m.age:-1,level=surfaceLevel(a);
+  const hop=m.action?sin(PI*clamp(m.action.u/.76))*(.55+.45*m.action.slope):0;
+  const drift=hop*(m.action?.dir<0?-2:9);
+  const dx=29.5+2.42*sin(t*2.42)-45*max(0,-a-.19)+drift,dy=level+waveAt(dx,age);
+  push(TUB_X,TUB_Y);
+  if(focus>0){
+    push(0,-4,0,1,.57);alpha(focus);
+    glow(0,0,128,'#14527ad9','#16637b00');pop();
+    push(0,0,-a);alpha(focus);glow(SEAT,level-15,37,'#fff5b9fa','#ffda7b00');pop();
+  }
+  oval(0,25.4,71,2.92,SHADOW);
+  for(const j of [-1,1]){
+    push(j*50,17,.24*j);
+    box(-4.15,0,8.3,9.2,2.5,HONEY,INK,1.4);oval(0,8,5.34,2,GOLD,INK,1.14);pop();
+  }
+  // 陶器の丸みに沿う釉薬の照りと、縁のすぐ下の青い映り込み。
+  const rim=tint(INK,'#182947',focus);
+  art(tubShell,gradient(-71,0,71,0,'#7ab9c9','#fffdf1','#c8f4f1','#fffdf4','#67a7c2'),rim,2.06+.84*focus);
+  art(tubShell,gradient(0,-18,0,24,'#38749794','#eaffff1c','#fefff700','#89c5cf88','#498ba9cb'));
+  art(tubInside,gradient(-66,0,66,0,'#508ca9','#afe4e6','#e1fff6','#a0d9df','#427a98'),'#467492',1.44);
+  art('M-66 -14 L66 -14 L65 -6 Q0 -11 -65 -6Z',gradient(0,-14,0,-6,'#22587791','#64bbcc00'));
+  box(-72.5,-21,145,7,3.5,gradient(0,-21,0,-14,'#fcf1cb','#ffffff','#bfebee','#78b9ca'),rim,1.76+.64*focus);
+  line([-66,-19,65,-19],'#fffef6',1.74);
+  push(0,0,-a);
+  push(SEAT,level+waveAt(SEAT,age)*.36);
+  bather(t,age,focus);pop();pop();
+  bathWater(a,t,age,focus,level,dx,dy);
+  // 猫足の湯船の手前だけを縁取り、水と住人の顔は隠さない。
+  art('M-68 -13 Q-65 13 -53 17 Q0 25 53 17 Q64 14 68 -13',null,'#e5fffc',2.46);
+  quad(-67,-10,-65,9,-55,14,'#ffffff',2.64);
+  quad(-49,18.9,-36,21.46,-18,21.79,'#ffffff',1.83);
+  quad(62,7,60,12,55,15,'#fff8de',1.89);
+  for(const j of [-1,1]){
+    oval(j*68,-17.89,3.19,1.58,'#ffffff');
+    if(focus>0){
+      push();alpha(focus);sparkle(j*62,-19,5.7+2*sin(t*4+j*1.6));pop();
+    }
+  }
+  push(0,0,-a);
+  // 湯面は動かさず、アヒルだけを低い側へ弾ませる。
+  oval(dx,dy,11,1.32,'#eaffff');
+  push(dx,dy-17*hop,hop*sign(a)*.32);
+  duck(0,.843*sin(t*4.24),.97,t,-1);pop();
+  if(m.action)ripple(dx,dy,(m.action.u-.69)/.31,16);
+  line([dx-7,dy+1.5,dx+5,dy+1.5],'#fcffff',1.34);
+  pop();pop();
+}
+function vapor(){
+  // 透明な縁を重ね、芯の白さが空気に溶けるようにする。
+  glow(1,-4,9,'#defffece','#ddffff00');
+  glow(-2,-12,11,'#fffef4cb','#fcffff00');
+  glow(2,-20,14,'#fffdf590','#fef6df00');
+  bez(0,1,7,-8,-8,-12,2,-25,gradient(0,1,0,-25,'#ffffff22','#fffef4f7','#fffef500'),2.41);
+}
+function steam(p,t,focus,rise=Infinity){
+  // 重力と反対方向へ。器の高い側では湯のある所まで発生位置を寄せる。
+  const o=at(p,TUB_X-X,TUB_Y-Y);
+  const plume=1-ease((rise-1.05)/1.28);
+  push(o.x,o.y+surfaceLevel(p.a));
+  for(let j=0;j<6;j++){
+    // 点灯後の最初のひと吹きは、遊んだ時間にかかわらず湯面から順に立ち上げる。
+    const since=rise-.145*j,speed=.48+.038*(j%3);
+    if(since<0)continue;
+    const u=mod(Number.isFinite(rise)?since*speed:t*speed+j*.383,1),v=sin(u*PI),s=j%2?1:-1;
+    const span=23-15*ease((-s*p.a-.15)/.15);
+    const x=s*(27+floor(j/2)*span*.5)+sin(t*2+j)*2.34;
+    const k=.62+u*.6+.13*focus+.32*plume;
+    push(x,-u*(61+25*plume)-1,0,s*k,k);alpha(v*(.6+.34*focus+.39*plume));
+    imprint('vapor',-16,-35,33,41,vapor,2.5);
+    if(focus>0){
+      push();alpha(focus*(1-u));
+      oval(7,-1,1.61,2.2,'#baffff6b','#ffffffcc',.91);dot(6.65,-1.85,.62,'#ffffff');
+      pop();
+    }
+    pop();
+  }
+  pop();
+}
+function bathFurniture(){
+  // 蛇口、シャワー、タオル掛け、防水ウォールランプ、曇りガラスの換気窓、木の腰掛けと洗面桶。
+  for(const x of [86,282]){
+    glow(x,19,27,'#fff294dc');
+    box(x-6,10,12,18,5.84,CREAM,INK,1.42);
+    box(x-7,11,14,3,1.41,'#53768a',INK,1);
+    box(x-6,24,12,3,1.4,'#53768a',INK,.9);
+    line([x-6,19,x+6,19],'#b78454',1.28);line([x,14,x,24],'#bd9666',1.1);
+  }
+  stool(43,69,37,15,MAPLE);
+  push(43,54);
+  poly([-15,-13,15,-13,12,0,-12,0],gradient(-15,0,15,0,'#b26537','#ffd680','#efac54','#a45534'),INK,1.35);
+  for(let j=-2;j<=2;j++){
+    line([j*5,-12,j*4.3,0],'#8e4329b0',.85);
+    quad(j*5+1.3,-10,j*4.7+3.18,-6,j*4.3+1.3,-1,'#fff0a09c',.78);
+  }
+  quad(-13,-4,0,-1.87,13,-4,BARK,1.41);
+  oval(0,-13,15,3.27,CREAM,INK,1.26);oval(0,-12.5,12,1.93,'#63ccd7');pop();
+  for(const [col,w] of [[INK,5.28],['#f8dda0',2.84]]){
+    line([103,59,103,21],col,w);
+    bez(103,21,103,8,118,8,118,17,col,w);
+  }
+  push(118,17,-.26);artLamp(0,0,'#7dabb9');pop();
+  stick(98,44,110,44,2.64,TEAL);bolt(98,44,2.7,CORAL);bolt(109,44,2.7,'#509ace');
+  line([110,42,117,42,117,45],INK,3.5);
+  line([110,42,117,42,117,45],HONEY,1.79);
+  woodBoard(300,35,62,5,MAPLE,1.24);
+  box(275,58,15,11,2.65,'#ffa929',BARK,1.06);
+  box(279,52,7,6,1.5,CREAM,INK,1.12);line([280,52,280,50,287,50],INK,1.25);
+}
+function bathTowel(short){
+  const h=short?20:24,col=short?'#fff8e0':'#f67964';
+  g.beginPath();g.moveTo(-10,3);g.quadraticCurveTo(-11,-3,-6,-2);
+  g.lineTo(7,-2);g.quadraticCurveTo(11,-2,10,3);g.lineTo(11,h-1);
+  g.bezierCurveTo(7,h+2,4,h-2,0,h);g.quadraticCurveTo(-5,h+2,-10,h-1);g.closePath();
+  paint(cloth(-10,21,col),INK,1.28);
+  push();g.clip();
+  fill(-11,-2,23,h+4,gradient(0,-2,0,h,'#fff7c7aa','#fff7c700','#7b37542b'));
+  quad(-5,5,-2,9,-4,h-2,'#fff8df53',1.92);
+  quad(6,2,4,9,6,h,'#94465a38',1.62);
+  bez(-10,h-5,-4,h-2,5,h-7,11,h-5,short?TEAL:CREAM,2.19);
+  pop();
+}
+function bathRoom(m){
+  const t=m.t;
+  for(let j=0;j<3;j++)dot(114+5*j,25+mod(t*14+4*j,14),1.33,'#379bc9');
+  for(let i=0;i<2;i++){
+    push(312+29*i,38,-m.a*.48+m.swing*.46);
+    imprint('bathTowel'+i,-12,-5,25,33,()=>bathTowel(i),3);pop();
+  }
+  pot(368,69,.59,0,t);porcelainBath(m);
+}
+
+
+// 着地時に確定した座標は保存したまま、バネ揺れを表示時だけ加算する。
+const furniture={hall:hallFurniture,kitchen:kitchenFurniture,kids:kidsFurniture,bedroom:bedroomFurniture,
+  studio:studioFurniture,garden:gardenFurniture,music:musicFurniture,bath:bathFurniture};
+const roomDraw={hall:hallRoom,kitchen:kitchenRoom,kids:kidsRoom,bedroom:bedroomRoom,
+  studio:studioRoom,garden:gardenRoom,music:musicRoom,bath:bathRoom};
+function poses(rooms,t){
+  const n=rooms.length;
+  if(!n)return [];
+  const impact=t-rooms[n-1].born,heavy=n===8?1.74:1;
+  const torque=rooms.reduce((v,r)=>v+r.x,0)/n/RANGE;
+  const pull=sin(t*1.81)+.32*sin(3.25*t+.38);
+  return rooms.map((r,i)=>{
+    const f=(i+1)/8;
+    const age=t-r.born,delay=impact-.043*i;
+    const wave=heavy*visibleTime(delay,22),local=visibleTime(age,24);
+    const creak=(.36+pow(f,1.5)*4.4)*(1+.48*abs(torque))*pull;
+    const jolt=clamp(wave*.78+.37*local,-1,1);
+    const swing=(delay<=0?0:sin(delay*9.4+i*.13)*exp(-delay*1.74))*.56;
+    // 増築の有無は確定時の段差で決める。揺れで左右の部材を入れ替えない。
+    const span=r.x-(rooms[i-1]||base).x;
+    const slide=i>0&&abs(span)>=SLIDE_MIN&&abs(span)<=SLIDE_MAX?sign(span):0;
+    return {...r,span,slide,lockAngle:r.a,x:r.x+creak+(1.8+f*2.26)*wave*sign(r.a),
+      y:r.y+(3.82+f*1.1)*wave+local*3.29+(n===8?visibleTime(impact,16)*3.44*f:0),
+      a:r.a+.0021*creak+wave*.012*sign(r.a),age,jolt,swing};
+  });
+}
+function nightCues(p,i,t,night){
+  const d=t-night.start,on=d-LIGHT_DELAY-i*LIGHT_STEP;
+  const dim=ease(d/.34)*(1-ease(on/.09));
+  const flash=ease(on/.08)*(1-ease((on-.08)/.32));
+  const u=(t-night.taps[i])/REACT_TIME;
+  let action=null;
+  if(u>=0&&u<1){
+    const slope=clamp(abs(p.lockAngle)/(13*RAD));
+    // 水平なら真上に跳ね、左右の傾きが出るにつれて低い側へ動く。
+    const dir=clamp(p.lockAngle/.021,-1,1);
+    action={u,slope,dir,pulse:ease(u/.24)*(1-ease((u-.32)/.68))};
+  }
+  return {dim,flash,action,rise:d-STEAM_AT,steamFade:1-ease(d/.34)};
+}
+function drawRoom(p,t,light,fixed=true,focus=0,cues=null){
+  if(cues)light*=1-cues.dim;
+  const m={...p,t,light,fixed,focus,action:cues?.action};
+  push(p.x,p.y,p.a);
+  push(-X,-Y);
+  box(-2,1,RW+4,RH+3,4,'#33223538');
+  if(light<1)g.drawImage(wall(p.kind,false),0,0,RW,RH);
+  if(light>0){push();alpha(light);g.drawImage(wall(p.kind,true),0,0,RW,RH);pop()}
+  push();setClip(3,2,RW-6,RH-3,1.3);
+  roomDraw[p.kind](m);
+  if(cues?.dim){
+    push();alpha(cues.dim*(.59-.27*(m.action?.pulse||0)));
+    fill(0,0,RW,RH,'#1c2053');pop();
+  }
+  if(cues?.flash){
+    push();alpha(cues.flash);
+    fill(0,0,RW,RH,'#ffcc532e');
+    for(const [x,y,w] of interiors[p.kind][2]){
+      glow(x,y,54,'#ffdc68c2');
+      sparkle(x+w*.24,y,12,'#fffef3');
+    }
+    pop();
+  }
+  pop();g.drawImage(frame(p.kind),-3,-3,RW+6,RH+6);
+  if(focus>0&&p.kind!=='bath'){
+    // 他の階の明かりを残したまま色の強さだけを少し引く。
+    push();alpha(focus*.32);
+    g.globalCompositeOperation='saturation';
+    fill(0,0,RW,RH,'#808080');
+    pop();
+  }
+  pop();pop();
+  if(p.kind==='bath'){
+    if(cues&&cues.rise<0){
+      if(cues.steamFade>0){push();alpha(cues.steamFade);steam(p,t,focus);pop()}
+    }else steam(p,t,focus,cues?.rise);
+  }
+}
+function strut(p,q,w=6){
+  const len=distance(p,q);
+  if(len<3)return;
+  push(p.x,p.y,direction(p,q));
+  box(-2,-w*.5,len+4,w,1.39,MAPLE,INK,1.53);
+  line([1,1-w*.5,len-1,1-w*.5],CREAM,1.04);
+  if(len>26)line([8,1,len*.59,1],WOOD,1);
+  bolt(1,0,1.78);bolt(len-1,0,1.78);pop();
+}
+function pipes(path,k=5){
+  line(path,INK,k+3.15);line(path,'#527481',k+1.05);line(path,'#9dc1bc',k*.63);
+  for(let i=0;i<path.length;i+=2)bolt(path[i],path[i+1],k*.69,'#e6bd72');
+}
+function stair(p,q){
+  const len=distance(p,q);
+  if(len<27)return;
+  const steps=max(3,round(len/9)),w=steps*9;
+  push(p.x,p.y,direction(p,q),len/w,1);
+  imprint('steps'+steps,-3,-11,w+6,22,()=>{
+    for(const s of [-1,1])stick(0,s*7,w,s*7,2.16,WOOD);
+    for(let j=1;j<steps;j++)stick(j*9,-7,j*9,7,2.26,HONEY);
+  });
+  pop();
+}
+function angleIron(p,s,f){
+  push(p.x,p.y,p.a);
+  push(s*(X-2),Y-3,0,-s*max(.02,f),max(.02,f));
+  imprint('angle',-5,-16,24,22,()=>{
+    poly([-3,4,-3,-14,2,-14,2,-6,7,-2,17,-2,17,4],'#628298',INK,1.36);
+    line([-1,-11,-1,1,14,1],'#b0d6d0',.84);
+    bolt(0,-9,1.52);bolt(11,1,1.43);
+  },3);
+  pop();pop();
+}
+function structure(above,below,i){
+  const f=ease((above.age-.02)/.26);
+  if(!f)return;
+  const span=above.span,s=sign(span||above.lockAngle),gap=abs(span);
+  const foot=at(below,s*((below.w||X)-5),i?Y-4:19);
+  const end=at(above,s*(X-10),Y-1);
+  const elbow=at(above,s*(X-14-min(gap*.61,139)),Y-1);
+  push();alpha(f);
+  if(above.slide){
+    // すべりだいの裏は短い斜材で支え、通り道に配管や別のはしごを重ねない。
+    strut(foot,between(foot,elbow,f),6);
+    pop();return;
+  }
+  // 偏った重心を受けるつっかえ棒。上に行くほど補強を増やす。
+  strut(foot,between(foot,end,f),i>3?8:6);
+  if(gap>64||i>=4){
+    strut(foot,between(foot,elbow,f),5.1);
+    if(gap>103||i>5)strut(between(foot,end,.64),between(foot,elbow,.9),4.67);
+  }
+  if(i>0){
+    const a=at(above,s*X,Y-14),b=at(below,s*X,-Y+10);
+    const u=between(b,a,f),jx=mix(b.x,u.x,.58)+s*13;
+    const jy=mix(b.y,u.y,.54);
+    pipes([b.x,b.y,b.x+s*10,b.y,jx,jy,u.x+s*10,u.y,u.x,u.y],4.86);
+    if(i%2===0||gap>125){
+      const pos=at(below,s*(X+12),Y-7);
+      stair(pos,between(pos,at(above,s*(X-25),Y+3),f));
+    }
+  }
+  pop();
+}
+// 床の端に出した踊り場を上下のすべりだいで共有する。向きは着地時、端点は揺れに追従。
+function slideDeck(p,s){
+  const edge=at(p,s*(X-2),Y-5);
+  return {x:edge.x+s*19,y:edge.y};
+}
+function slidePoint(a,b,u){
+  return {x:mix(a.x,b.x,u*u),y:mix(a.y,b.y,u*(2-u))};
+}
+function drawDeck(p,s,f,joint){
+  push(p.x,p.y,0,s*f,f);
+  stick(-15,1,-15,-16,3.2,MAPLE);
+  dot(-15,-16,3.7,joint?GOLD:CORAL,INK,1.2);
+  woodBoard(-22,-3,28,7,HONEY);
+  bolt(-17,.5,2.2);
+  if(joint)star(-3,0,7.2,GOLD,BARK,1.3);
+  else bolt(0,0,2.2);
+  pop();
+}
+function slideRoute(levels,i){
+  const p=levels[i],s=p.slide,f=ease((p.age-.08)/.34);
+  if(!s||!f)return;
+  const below=levels[i-1],a=slideDeck(p,s),b=slideDeck(below,s);
+  // 二次曲線を下から伸ばす。住人も同じ曲線をたどる。
+  const tip=slidePoint(a,b,1-f),bend=mix(b.x,a.x,f);
+  const rail=s>0?'#f4674a':'#29b5ad';
+  for(const [y,w,col] of [[1,13,INK],[1,9.5,rail],[-1.3,4.7,HONEY],[-2,1.8,CREAM]]){
+    quad(b.x,b.y+y,bend,b.y+y,tip.x,tip.y+y,col,w);
+  }
+  if(f<1)sparkle(tip.x,tip.y,11*sin(PI*f),'#fff7a8');
+  if(below.slide!==s)drawDeck(b,s,ease(f*4),false);
+  if(f>.7)drawDeck(a,s,ease((f-.7)/.3),levels[i+1]?.slide===s);
+}
+function slideRider(levels,i,t){
+  const p=levels[i],s=p.slide,d=p.age-.42;
+  if(!s||d<0)return;
+  const chain=levels[i-1].slide===s,travel=chain?1.18:.72;
+  const end=.12+travel;
+  if(d>end+.14)return;
+  const enter=ease(d/.12),exit=ease((d-end)/.14);
+  const step=clamp((d-.12)/travel)*(chain?2:1),next=step>=1&&chain;
+  const j=next?i-1:i,u=step-(next?1:0);
+  const a=slideDeck(levels[j],s),b=slideDeck(levels[j-1],s);
+  const o=slidePoint(a,b,u),hop=chain?1-ease(abs(step-1)*4):0;
+  if(hop>0){
+    const mid=slideDeck(levels[i-1],s);
+    for(const side of [-1,1])sparkle(mid.x+side*13,mid.y-9,hop*9,'#fff394');
+  }
+  // 戸口から帽子の子が腰掛け、二段続くと踊り場でぴょこんと弾む。
+  push(o.x-s*16*(1-enter+exit),o.y-4-hop*9,0,-s*.73,.73);
+  alpha(enter*(1-exit));
+  const kick=sin(t*18)*3;
+  glow(0,-19,31,'#fff1a8bb');
+  push(0,0,-.15-.17*sin(PI*u)+.22*hop);
+  for(const side of [-1,1]){
+    const foot=13+side*3,lift=-6+side*kick;
+    stick(0,-5,foot,lift,5,BLUE);
+    oval(foot+1,lift-1,3.4,4.7,CORAL,INK,1.4,-.32);
+    stick(side*5,-14,side*15,-20+side*kick,4.4,TEAL);
+    dot(side*15,-20+side*kick,3.2,skins[2],INK,1.2);
+  }
+  box(-8,-20,16,17,5,TEAL,INK,1.5);
+  line([-6,-10,6,-10],CREAM,2.5);
+  push(0,-28,.15);
+  head(2,t);
+  art('M-12 -6 Q-9 -22 10 -10 L16 -7 Q10 -4 -12 -6Z',CORAL,INK,1.5);
+  dot(-2,-14,2.2,HONEY,INK,1);
+  pop();pop();pop();
+}
+function clothes(a,b,t,seed,f){
+  const length=distance(a,b);
+  if(length<36||!f)return;
+  const u=between(a,b,f),sag=min(17,length*.091);
+  const mid=between(a,u,.5);mid.y+=sag;
+  quad(a.x,a.y,mid.x,mid.y,u.x,u.y,INK,1.98);
+  quad(a.x,a.y-1,mid.x,mid.y-1,u.x,u.y-1,CREAM,.81);
+  const n=clamp(floor(length/31),1,6);
+  if(f<.5)return;
+  for(let j=0;j<n;j++){
+    const r=(j+1)/(n+1),o=between(a,u,r);
+    const col=choose([CORAL,MILK,'#70c6ce','#ffcf4c','#f69f95'],j+seed);
+    push(o.x,o.y+2*sag*r*(1-r),-.19+.28*sin(t*3.92+seed+2*j)+.07*sin(t*7.83+j),ease((f-.5)*2));
+    const shirt=(j+seed)%2===0;
+    imprint((shirt?'shirt':'towel')+col,-13,-5,26,28,()=>{
+      if(shirt){
+        art('M-4 0 Q0 3 4 0 L11 4 L8 9 L5 7 L6 17 L-6 17 L-5 7 L-8 9 L-11 4Z',col,INK,1.18);
+        line([-4,12,4,12],'#ffffffaa',1.7);
+      }else{
+        art('M-6 0 L6 0 L8 19 Q2 21 -5 19Z',col,INK,1.11);
+        line([-4,15,6,15],col===MILK?TEAL:CREAM,1.93);
+      }
+      for(const x of [-4,4])box(x-1.12,-2.86,2.24,5.2,.63,MAPLE,BARK,.76);
+    },3);
+    pop();
+  }
+  bolt(a.x,a.y,2);bolt(u.x,u.y,2);
+}
+
+
+function windowTie(p,s){
+  const panes=interiors[p.kind][2],pane=s<0?panes[0]:panes[panes.length-1];
+  return at(p,pane[0]-X+s*pane[2]*.43,pane[1]-Y-pane[3]*.36);
+}
+function terrace(above,below,i,t){
+  const d=above.span,w=abs(d),s=-sign(d||above.lockAngle);
+  const f=ease((above.age-.04)/.21);
+  if(f===0)return;
+  angleIron(above,s,f);angleIron(above,-s,f);
+  if(!i)return;
+  const edge=at(below,s*(X-2),-Y-1),top=at(above,s*(X-2),-Y+6);
+  if(w>42){
+    const a=windowTie(below,s),b=windowTie(above,s);
+    const start={x:edge.x-s*5,y:edge.y-26},end={x:top.x+s*4,y:top.y};
+    push();alpha(f);
+    stick(edge.x,edge.y,start.x,start.y,1.66,HONEY);
+    line([a.x,a.y,start.x,start.y],'#764839b0',1.14);
+    line([end.x,end.y,b.x,b.y],'#764839b0',1.12);
+    bolt(a.x,a.y,1.58);bolt(b.x,b.y,1.56);
+    clothes(start,end,t,i,ease((above.age-.1)/.39));pop();
+  }
+  if(w>73){
+    const o=at(below,s*(X-min(54,w*.49)),-Y-2);
+    push(o.x,o.y,below.a,f*.68);
+    pot(0,0,1,i%4,t);pop();
+  }
+  if(w>30){
+    const u=ease((above.age-.24)/.73);
+    if(u>0){
+      const o=at(below,s*(X-14),-Y-2);
+      push();alpha(ease(u*4));
+      bird(o.x+s*(1-u)*73,o.y-(1-u)*42-17*sin(PI*u),.8,-s,t+i,i%4,u<.98);pop();
+    }
+  }else{
+    const o=at(below,s*(X+3),Y-5),q=at(above,s*(X+3),-Y+14);
+    pipes([o.x,o.y,o.x+s*11,o.y,q.x+s*11,q.y,q.x,q.y],3.87);
+  }
+}
+// 仕上げの三角屋根。瓦の列、丸い屋根窓、斜めの煉瓦煙突と輪っか状の煙。
+function roofTiles(p,t,age){
+  const side=chimneySide(p);
+  push(p.x,p.y,p.a);
+  push(side*119,0);
+  box(-15,-94,30,68,1.92,'#bf5444',INK,2.09);
+  for(let j=0;j<6;j++){
+    const y=-88+j*10;
+    line([-14,y,14,y],'#ffe4ac',1.61);
+    line([j%2?5:-6,y,j%2?5:-6,y+9],'#ffe4ac',1.53);
+  }
+  fill(8,-93,6,62,'#67273950');
+  box(-20,-101,40,10,2.51,'#ef7552',INK,2.12);
+  shine(-16,-98,22);pop();
+  poly([-206,0,0,-78,206,0],gradient(0,-76,0,0,'#f89959','#ffc66c'),INK,2.54);
+  for(let j=-8;j<=8;j++){
+    const x=j*20;
+    line([x,-4,x,-71+abs(x)*.36],'#cb6a3a',1.92);
+    line([x+3,-5,x+3,-68+abs(x)*.36],'#ffdb81',1);
+  }
+  for(const s of [-1,1]){
+    push(0,-77,s*.341,s,1);
+    box(-2,-5,225,16,4.2,'#aa423b',INK,2.54);
+    for(let j=0;j<14;j++){
+      const x=j*15.68;
+      box(x,-6,17.5,12.78,3.52,j%2?'#e8553e':'#f57346','#873736',1.44);
+      shine(x+2,-3.69,10,'#ffb562');
+    }
+    pop();
+  }
+  box(-205,-7,410,9,2.88,'#944235',INK,2.21);
+  line([-198,-5,198,-5],HONEY,1.74);
+  dot(0,-34,25.1,'#a64334',INK,1.9);dot(0,-34,21,CREAM,INK,1.2);
+  dot(0,-34,17,gradient(0,-51,0,-18,'#fff8b7','#ffab32'),WOOD,1.42);
+  line([-16,-34,16,-34],BARK,3.2);line([0,-50,0,-18],BARK,3.2);
+  glow(0,-34,36,'#ffe69168');pop();
+  if(age>=0){
+    const o=chimneyTop(p);
+    const perch=at(p,side*134,-102);
+    const f=ease((age-.05)/.51);
+    if(f>0){push();alpha(f);bird(perch.x+(1-f)*side*69,perch.y-(1-f)*51,.93,-side,t,2,f<1);pop()}
+    for(let j=0;j<4;j++){
+      const a=age-j*.335;
+      if(a<0||a>1.64)continue;
+      const u=a/1.64;
+      push(o.x+sin(u*4)*7-22*u,o.y-3-97*u,.15*sin(u*6));
+      alpha(min(1,5*u+.28)*(1-u));
+      oval(0,0,6+17*u,3+8*u,null,'#d9efffc2',5.36);
+      oval(0,-1,6+17*u,3+8*u,null,'#fffef4',2.9);pop();
+    }
+  }
+}
+function building(rooms,t,phase,roofTime=-1,descent=1,focus=0,night=null){
+  const levels=poses(rooms,t);
+  for(let i=0;i<levels.length;i++)structure(levels[i],levels[i-1]||base,i);
+  for(let i=0;i<levels.length;i++){
+    const p=levels[i],cues=night?nightCues(p,i,t,night):null;
+    drawRoom(p,t,roomLight(i,phase),true,focus,cues);
+  }
+  for(let i=0;i<levels.length;i++)terrace(levels[i],levels[i-1]||base,i,t);
+  // 高い段から描き、合流する踊り場の星を手前に残す。
+  for(let i=levels.length-1;i>0;i--)slideRoute(levels,i);
+  for(let i=1;i<levels.length;i++)slideRider(levels,i,t);
+  if(levels.length===8&&(roofTime>=0||descent<1)){
+    const r=roofPose(levels[7]);
+    r.y-=descent*330;
+    if(roofTime>=0)r.y+=visibleTime(t-roofTime,25)*3.65;
+    roofTiles(r,t,roofTime<0?-1:t-roofTime);
+  }
+  return levels[7];
+}
+
+
+// 朝、昼、夕方、宵。水平線まで色を補間し、室内灯は少しずつ時差を付けて灯す。
+const skyColors=[
+  ['#5abfef','#9cdffa','#ffefb7','#fffdf0','#a7d4d7','#7bb9a5','#c1df97'],
+  ['#258bdc','#62c8fc','#dcf7fc','#fffef9','#9ac8e2','#6dbcb9','#a3d578'],
+  ['#895590','#f47764','#ffcb72','#fff0b9','#f1a281','#a07486','#d98356'],
+  ['#172451','#304789','#86568e','#c1b9ec','#524982','#454d7d','#355775']
+];
+function betweenColors(arr,p){
+  const j=clamp(floor(p),0,2),k=clamp(p-j);
+  return arr[j].map((c,i)=>tint(c,arr[j+1][i],k));
+}
+function cloud(x,y,k,light,shade,seed){
+  push(x,y,0,k);
+  const h=hash(seed)*16;
+  const bumps=[[-54,-3,23,13],[-34,-14,23,23],[0,-24,32,29+h],[31,-12,24,21],[55,-5,24,14],[4,0,63,13]];
+  for(const [bx,by,w,b] of bumps)oval(bx,by+4,w,b,shade);
+  for(const [bx,by,w,b] of bumps)oval(bx-1,by,w,b,light);
+  line([-88,0,-65,0],light,6);line([65,3,89,3],light,5.24);
+  line([70,11,79,11],light,2.25);
+  push();alpha(.52);oval(-34,-21,13,8,MILK,null,0,-.45);oval(-9,-37-h*.62,13,6,MILK,null,0,-.55);pop();
+  pop();
+}
+function sun(x,y,r,t,moon=false){
+  push(x,y);
+  if(moon){
+    glow(0,0,r*2.76,'#fff3b958');
+    push(0,0,-.29,r/40);
+    art('M17 -36 C-12 -27 -10 22 29 24 C6 51 -39 35 -39 -2 C-39 -28 -12 -48 17 -36Z',
+      gradient(0,-37,0,35,'#fffde3','#ffe071'),'#ffefad',1.25);
+    arc(-.5,-1,34,2.7,4.12,MILK,2.41);
+    sparkle(23,-16,7+2*sin(t*3),'#fff7be');sparkle(38,2,3.8,CREAM);
+    pop();
+  }else{
+    glow(0,0,r*3.01,'#fff29de0');
+    push(0,0,.04*t);
+    for(let j=0;j<14;j++){
+      const a=TAU*j/14;
+      push(0,0,a);
+      line([0,r+10,0,r+21+sin(2*t+j)*2.47],'#fff7c5',5.75);pop();
+    }
+    pop();
+    dot(0,0,r+4,'#fff9c8');dot(0,0,r,gradient(0,-r,0,r,'#ffec64','#ffbc33'));
+    arc(0,0,r-6,3.47,4.85,'#fffaac',3.21);
+    oval(-r*.49,-r*.36,r*.17,r*.089,'#fff9c5',null,0,-.56);
+  }
+  pop();
+}
+const clouds=[
+  [59,286,.82,6],[293,339,.84,9],[640,239,1.11,8],[978,186,.82,12],
+  [1096,432,1.49,7],[454,479,1.33,8.7],[806,375,.76,11],[114,133,.54,9.1],[746,515,.93,13]
+];
+function sky(t,phase){
+  const c=betweenColors(skyColors,phase);
+  fill(0,0,W,H,gradient(0,0,0,631,c[0],c[1],c[2]));
+  const night=ease(phase-2);
+  if(night>0){
+    push();alpha(night);
+    for(let j=0;j<76;j++){
+      const x=16+hash(j*777+28)*(W-32),y=33+hash(j*311+1)*497;
+      const pulse=.72+.28*sin(t*(1.61+hash(j*6.6))+j*13.1);
+      push();alpha(pulse);
+      if(j%6===0)sparkle(x,y,3.3+2.7*pulse,'#fffac2');
+      else dot(x,y,.76+1.37*hash(73*j),j%4?'#fffbd7':'#e9c1fa');
+      pop();
+    }
+    const r=8.3+2.03*sin(t*3);
+    glow(175,181,27,'#ffec7aba');sparkle(175,181,r,'#fff492');
+    sun(779,145,44,t,true);pop();
+  }
+  if(night<1){
+    const p=clamp(phase,0,2);
+    const sx=mix(155,786,p*.5),sy=368-230*sin(p*PI*.5)+26*p;
+    push();alpha(1-night);
+    const dx=phase>1?-.92:.95;
+    push();alpha(.135);
+    for(let i=0;i<5;i++){
+      const tx=sx+dx*(.26+.91*abs(p-1))*(195+i*148)+sin(t*.42+i)*17;
+      poly([sx-16,sy,sx+20,sy,tx+88,720,tx-66,720],gradient(0,sy,0,720,'#fff9b4','#fff9d920'));
+    }
+    pop();sun(sx,sy,47-5*sin(p*PI*.5),t);pop();
+  }
+  for(let i=0;i<clouds.length;i++){
+    const [x,y,r,v]=clouds[i];
+    push();alpha((i%3 ? .94:.81)*(1-.77*night));
+    cloud(mod(x+v*t+170,W+340)-170,y+sin(t*.35+i*3)*4,r,c[3],c[4],i+12);
+    pop();
+  }
+  if(phase<2.8){
+    push();alpha(1-ease(phase-1.78));
+    const fx=mod(t*41+401,1380)-136;
+    for(let j=0;j<3;j++){
+      const x=fx-j*52,y=283+j*16+sin(t*1.87+j*.84)*12+sin(.009*x)*31;
+      bird(x,y,1.15-j*.17,1,t+j*.1,0,true);
+    }
+    pop();
+  }
+  return c;
+}
+
+
+// 左右の木立より高い丘。最初の四軒は建築中の家の両脇、次の六軒はその奥に並ぶ。
+const ridge=x=>538-45*exp(-pow((x-147)/171,2))-64*exp(-pow((x-847)/144,2))+9*sin(x*.018);
+const villageRidge=x=>ridge(x)-75+8*sin(x*.04);
+const horizon=x=>villageRidge(x)-65+7*sin(x*.026);
+const hillLots=[
+  [134,0],[836,0],[218,0],[752,0],
+  [91,1],[872,1],[170,1],[793,1],[249,1],[714,1],
+  [302,0],[668,0],[328,1],[635,1],[386,0],[584,0],[407,1],[556,1],[485,0],[481,1]
+];
+const villageColors=[
+  ['#fff0ab','#eb4938'],['#ffe0b0','#326cc1'],['#ffced1','#c93b68'],
+  ['#cbf6e5','#118982'],['#e3d4ff','#8e52ac'],['#b7e5ff','#ee6a24']
+];
+const hillPaths=new Map();
+function hill(lineY,color,highlight=null){
+  if(!hillPaths.has(lineY)){
+    let top='M-5 '+lineY(-5);
+    for(let j=5;j<W+15;j+=10)top+=' L'+j+' '+lineY(j);
+    hillPaths.set(lineY,{top,area:top+' L'+(W+20)+' '+H+' L-6 '+H+' Z'});
+  }
+  const curve=hillPaths.get(lineY);
+  art(curve.area,color);
+  if(highlight)art(curve.top,null,highlight,2.74);
+}
+function miniature(home,index,night){
+  // 実際の八部屋のずれと傾きから外接枠を求め、極端な張り出しも一つの区画に収める。
+  const rooms=home.rooms,r=roofPose(rooms[7]),side=chimneySide(r);
+  const pts=rooms.flatMap(p=>shapeCorners(p));
+  pts.push(at(r,-231,0),at(r,231,0),at(r,0,-155),at(r,side*119,-175));
+  const left=min(...pts.map(p=>p.x)),right=max(...pts.map(p=>p.x));
+  const k=min(.143,74/(right-left),106/-min(...pts.map(p=>p.y)));
+  const [wallColor,roofColor]=choose(villageColors,index);
+  const edge=night?'#302041':'#583448',light=night?'#fff291':'#ffbc39';
+  const wall=night?tint(wallColor,'#6b629b',.42):wallColor;
+  const trim=tint(roofColor,edge,.37);
+  push(-(left+right)*k/2,0,0,k);
+  // 埋めた壁と石の土台で、角だけで接している階もひと続きの家に見せる。
+  const bottom=rooms[0];
+  box(bottom.x-180,bottom.y,360,6-bottom.y,8,trim,edge,12);
+  for(let i=1;i<rooms.length;i++){
+    const p=rooms[i],q=rooms[i-1];
+    const span=[at(q,-159,-Y+9),at(p,-159,Y-9),at(p,159,Y-9),at(q,159,-Y+9)];
+    poly(span.flatMap(v=>[v.x,v.y]),trim,edge,10);
+  }
+  for(const p of rooms){
+    push(p.x,p.y,p.a);
+    box(-X,-Y,RW,RH,7,wall,edge,11);
+    fill(X-30,-Y+6,24,RH-12,trim);
+    for(const [u,,w] of interiors[p.kind][2]){
+      const width=clamp(w,44,79);
+      box(u-X-width/2,-23,width,46,5,light,edge,9);
+      if(width>58)line([u-X,-22,u-X,22],trim,7);
+      fill(u-X-width/2+5,-16,10,18,MILK);
+    }
+    if(p===bottom)box(-27,-18,54,57,10,roofColor,edge,9);
+    pop();
+  }
+  push(r.x,r.y,r.a);
+  box(side*119-21,-161,42,123,4,trim,edge,12);
+  box(side*119-31,-175,62,27,5,roofColor,edge,10);
+  poly([-231,0,0,-155,231,0],roofColor,edge,17);
+  line([-206,-5,0,-142,206,-5],'#ffce79',10);
+  dot(0,-54,26,light,edge,10);
+  pop();pop();
+}
+function tinyHome(index,x,y,k,night){
+  const newest=index===homes.length-1;
+  const rise=newest?visibleTime(time-atPhoto,15):0;
+  push(x,y+8,0,k*(1+.09*rise));
+  oval(0,0,40,7,tint('#55975c','#354464',night));
+  oval(0,1,31,4,'#2b234e59');
+  // 各棟の昼と夜の原画を一度ずつ作り、日暮れには二枚を重ねて窓を灯す。
+  if(night<1)imprint('villageDay'+index,-42,-112,84,116,()=>miniature(homes[index],index,false),2.5);
+  if(night>0){
+    push();alpha(night);
+    imprint('villageNight'+index,-42,-112,84,116,()=>miniature(homes[index],index,true),2.5);
+    pop();
+  }
+  // 翌朝、今回増えた一軒だけをきらりと光らせる。
+  if(newest){
+    const f=clamp((time-atPin-.47)/1.24);
+    if(f>0&&f<1){
+      for(const s of [-1,1]){
+        const u=clamp(f*1.33-(s+1)*.16);
+        if(u>0&&u<1)sparkle(s*36,-62+s*13-24*u,10*sin(PI*u),'#fffbd5');
+      }
+    }
+  }
+  pop();
+}
+const farRidge=x=>501-25*sin(x*.0117+.56)-26*sin(x*.004);
+const nearRidge=x=>515+31*sin(x*.014)+29*cos(x*.0039);
+function distantHills(c,phase){
+  const night=ease(phase-2);
+  hill(farRidge,c[4]);
+  hill(nearRidge,c[5]);
+  const n=homes.length,extra=n-hillLots.length;
+  if(extra>0){
+    // さらに増えたら空へはみ出さず、奥の稜線に沿って間隔を詰める。
+    const dx=844/max(14,extra);
+    hill(horizon,tint(c[4],c[5],.42));
+    for(let j=0;j<extra;j++){
+      const x=58+dx*(j+.5);
+      tinyHome(hillLots.length+j,x,horizon(x),dx/86,night);
+    }
+  }
+  for(let lane=n>4?1:0;lane>=0;lane--){
+    const top=lane?villageRidge:ridge,color=lane?c[5]:c[6];
+    hill(top,color,tint(color,CREAM,.28));
+    for(let i=0;i<min(n,hillLots.length);i++){
+      const [x,row]=hillLots[i];
+      if(row===lane)tinyHome(i,x,top(x),row ? .79:1,night);
+    }
+  }
+  for(let i=0;i<76;i++){
+    const x=hash(21+i*36)*W;
+    oval(x,ridge(x)+7+hash(i*81)*33,2.11+hash(i*8)*8,1.31,'#fff7ce45');
+  }
+}
+function orchardTree(x,y,k,hue){
+  push(x,y,0,k);
+  oval(4,0,29,6,SHADOW);
+  stick(0,0,-3,-67,7.62,'#a1613e',BARK);
+  line([0,-19,16,-38],BARK,3.7);line([0,-26,-17,-45],BARK,3.7);
+  const cols=[['#368369','#65aa4d','#b6d44c'],['#278d78','#50b585','#a1d552'],['#5e9858','#a4bd46','#dfd753']][hue];
+  for(let i=0;i<8;i++){
+    const a=TAU*i/8;
+    dot(sin(a)*19,-66+23*cos(a),18+hash(i*4)*6,cols[0]);
+  }
+  oval(-3,-72,32,38,cols[1]);
+  for(let j=0;j<19;j++){
+    const a=j*2.41,rad=sqrt(j/19);
+    oval(sin(a)*33*rad-4,cos(a)*35*rad-74,5+3*hash(j*82),4.35,j%2?cols[2]:'#ffffff3b',null,0,.77*sin(a));
+  }
+  for(let j=0;j<6;j++){
+    const a=j*2.37;
+    dot(sin(a)*27,-65+27*cos(a),4.5,hue===1?'#ffb92b':'#f76c39',BARK,.87);
+    dot(sin(a)*27-1,-66+27*cos(a),1.43,CREAM);
+  }
+  pop();
+}
+function picketFence(){
+  for(const y of [650,679]){
+    box(-5,y,W+10,11,2.2,'#c98550',BARK,2.07);
+    line([0,y+2,W,y+2],HONEY,2.38);
+  }
+  for(let j=0;j<33;j++){
+    const x=-2+j*37.83;
+    push(x,713,.063*sin(53*j),1,.94+.053*hash(j*19));
+    poly([-12,0,-12,-78,0,-92,12,-78,12,0],'#ffdc93','#985c3b',1.98);
+    poly([-10,-76,0,-88,0,-82,-6,-75,-6,0,-10,0],CREAM);
+    line([8,-74,8,-6],'#cb8149',2.43);
+    quad(-3,-39,1,-31,-3,-14,'#c38850',1);
+    for(const y of [-59,-30])bolt(1,y,2.31,'#a27650');
+    pop();
+  }
+}
+
+
+function tuft(x,y,k,col){
+  push(x,y,0,k);
+  art('M-11 -6 Q-4 -7 -1 -2 Q-3 -12 1 -13 L4 -3 Q7 -9 12 -9 Q6 -3 5 0 L-4 1Z',col);
+  pop();
+}
+function groundCover(){
+  hill(x=>586+24*sin(.0086*x),gradient(0,551,0,711,'#87c970','#44ae7f'),'#d6ef80');
+  hill(x=>632-21*sin(.011*x),gradient(0,600,0,725,'#86c755','#65a746'));
+  for(let j=0;j<27;j++){
+    const x=j*46;
+    oval(x,594+16*sin(.012*x),30,12+hash(j*3)*16,j%2?'#65b776':'#7aca69');
+  }
+  for(let i=0;i<120;i++){
+    const x=hash(11+i*3)*W,y=580+hash(i*79)*87;
+    oval(x,y,3.1+hash(i*21)*11,1.7,i%2?'#f9ec836f':'#2896545c');
+  }
+  orchardTree(170,645,.91,0);orchardTree(803,617,.82,1);
+  orchardTree(22,677,1.9,1);orchardTree(904,675,1.72,0);
+  orchardTree(1134,658,1.77,1);
+  for(let j=0;j<55;j++){
+    const x=j*22;
+    dot(x,665,25+20*hash(j*73),j%3?'#4fa669':'#74b657');
+  }
+  picketFence();
+  hill(x=>696+6*cos(.031*x)+4*sin(.017*x),gradient(0,685,0,820,'#78c44a','#aad856','#65b749'),'#ceeb72');
+  for(let j=0;j<200;j++){
+    const x=hash(64+j*8)*W,y=700+hash(j*81)*120;
+    oval(x,y,3.63+hash(12+j*53)*9,2.18,j%2?'#fff9a350':'#39734c47',null,0,.19*sin(j));
+    if(j%4===0)tuft(x,y,.5+hash(43*j)*.49,'#4f9841');
+  }
+  for(let j=0;j<38;j++){
+    const x=hash(47+j*71)*W,y=719+hash(63+j*17)*98;
+    if(x>230&&x<685&&y<766)continue;
+    const k=.51+hash(j*7)*.79;
+    tuft(x,y,k,'#459846');
+    flower(x+4,y-8*k,.74*k,choose([MILK,'#ffad3f','#fc8267',MILK],j),j);
+  }
+  for(let j=0;j<40;j++){
+    const x=j*31+hash(j)*20,y=818+hash(j*87)*13;
+    tuft(x,y,1.1+hash(j*91),'#3d983f');
+    if(j%4===0)flower(x,y-12,1.14,j%3?MILK:GOLD);
+  }
+}
+let meadow=null,meadowNight=null;
+function lawn(t,phase){
+  const cut=425;
+  if(!meadow){
+    meadow=paper(W,H-cut,2,()=>{push(0,-cut);groundCover();pop()});
+    meadowNight=paper(W,H-cut,2,()=>{
+      g.drawImage(meadow,0,0,W,H-cut);
+      g.globalCompositeOperation='source-atop';
+      fill(0,0,W,H-cut,gradient(0,0,0,H-cut,'#283269ce','#2026569c','#19425885'));
+    });
+  }
+  g.drawImage(meadow,0,cut,W,H-cut);
+  const dusk=ease((phase-1.47)/1.53);
+  if(dusk>0){
+    push();alpha(dusk);
+    g.drawImage(meadowNight,0,cut,W,H-cut);pop();
+  }
+  for(let i=0;i<30;i++){
+    const x=hash(i*71)*W,y=705+hash(31*i)*105;
+    const pulse=max(0,sin(t*2.66+3*i));
+    push();alpha(.72*(1-dusk));dot(x,y,1.82,'#dbfff3');
+    if(pulse>.38)sparkle(x,y,5.5*pulse);pop();
+  }
+}
+function masonry(){
+  imprint('stone',-252,-4,504,54,stonework);
+}
+function stonework(){
+  oval(0,29,249,16,'#30373147');
+  box(-FOUNDATION,0,FOUNDATION*2,33,5.2,'#634952',INK,2.6);
+  for(let j=0;j<2;j++){
+    for(let i=0;i<10;i++){
+      const x=-210+i*46-(j?23:0),left=max(-211,x),right=min(x+45,211);
+      if(right<=left)continue;
+      box(left,6+j*13,right-left,14,3.7,choose(['#bea895','#cfb8a0','#e3c8a0','#b5a99a'],i+2*j),INK,1.34);
+      if(right-left>21){
+        shine(left+4,9+j*13,(right-left)*.43,'#fff2ce');
+        oval(right-6,15+j*13,2.81,1.53,'#997468');
+      }
+    }
+  }
+  box(-215,-1,430,8,2.93,'#f0d6a6',INK,2.32);
+  line([-210,1.15,210,1.15],MILK,1.69);
+  for(let i=-3;i<=3;i++)line([i*54,0,i*54,6],BARK,1.16);
+  for(const j of [-1,1]){
+    tuft(j*212,32,1.44,LEAF);tuft(j*195,34,.93,PINE);
+    flower(j*207,23,.86,MILK);
+  }
+}
+function streetLamp(x,y,k,light){
+  push(x,y,0,k);
+  oval(0,0,20,4,SHADOW);
+  box(-6,-93,12,87,3,'#37696a',INK,1.95);
+  line([-2,-84,-2,-12],'#83b6a1',2.19);
+  for(const [u,v] of [[-6,30],[-12,22],[-78,18],[-89,22]])box(-v/2,u,v,6.5,2.64,'#517f71',INK,1.79);
+  if(light>0){push();alpha(light);glow(0,-105,80,'#ffcf60c7');pop()}
+  poly([-17,-118,17,-118,11,-89,-11,-89],light>.28?'#fff484':'#fffada',INK,2.61);
+  for(const j of [-1,1])line([j*7,-117,j*5,-90],'#3e5359',2.6);
+  poly([-21,-118,0,-136,21,-118],'#37817b',INK,2.38);
+  box(-21,-121,42,5.88,2.26,'#65a092',INK,1.84);bolt(0,-137,4.7);
+  if(light>0){push();alpha(light);glow(0,-104,31,'#fff585df');pop()}
+  pop();
+}
+function mailbox(x,y,k,col,flag=true){
+  push(x,y,0,k);oval(0,0,23,3.8,SHADOW);
+  box(-4.3,-43,8.6,44,1.79,MAPLE,INK,1.76);line([-1.57,-36,-1.57,-5],CREAM,1.63);
+  box(-25,-42,50,5.91,1.75,WOOD,INK,1.38);
+  box(-22,-68,44,26,6,col,INK,1.73);
+  box(-23,-68,27,26,6,tint(col,CREAM,.23),INK,1.73);
+  box(-18,-60,17,4,1.38,INK);shine(-16,-65,11);
+  if(flag){line([13,-53,13,-78],BARK,3);box(12,-79,14,9.56,1.21,HONEY,INK,1.62);bolt(13,-53,3.2)}
+  tuft(-6,0,.89,PINE);pop();
+}
+
+
+// 引っ越し祝い。一軒ごとに柵の手前へ一つずつ。別の朝にも持ち越す。
+function wheel(x,y,r){
+  dot(x,y,r,'#fff2bd',INK,2.35);
+  for(let j=0;j<4;j++){
+    const a=j*PI/4;
+    line([x-r*sin(a),y-r*cos(a),x+r*sin(a),y+r*cos(a)],'#977448',1.16);
+  }
+  bolt(x,y,r*.26,CORAL);
+}
+function present(index,t,lighting){
+  const n=index%12,col=choose(paintBox,floor(index/12)*5);
+  oval(0,0,30,4.64,'#30503b42');
+  if(n===0){ // 赤い郵便ポスト
+    mailbox(0,-1,.84,col);
+  }else if(n===1){ // 三輪車
+    wheel(-18,-8,8.1);wheel(-7,-6,5.87);wheel(15,-13,12.52);
+    stick(-19,-10,12,-23,3.67,CORAL);
+    stick(15,-13,9,-38,3.57,CORAL);
+    stick(4,-37,15,-40,1.81,TEAL);
+    stick(-9,-15,-12,-25,2.74,BLUE);
+    cushion(-13,-26,18,6,'#45a6a2');
+    dot(20,-29,4.3,GOLD,INK,1.41);
+  }else if(n===2){ // 犬小屋
+    poly([-22,-31,0,-49,22,-31,22,0,-22,0],HONEY,INK,2.18);
+    for(let j=-2;j<=2;j++)line([8*j,-30,8*j,-2],WOOD,1.14);
+    box(-12,-29,24,30,10,'#633e3c',INK,1.62);
+    stick(-28,-27,0,-51,6.1,CORAL);stick(0,-51,28,-27,6.1,CORAL);
+    dog(2,0,.87,1,t);
+  }else if(n===3){ // チューリップ花壇
+    for(let j=-2;j<=2;j++)tulip(10*j,-10,.93+hash(j)*.26,j*.12+.09*sin(t+j),choose([CORAL,'#ff8cab',GOLD],j));
+    box(-29,-14,58,14,3.7,WOOD,INK,1.63);
+    box(-31,-16,62,5,1.83,MAPLE,INK,1.23);
+    for(const x of [-23,23])bolt(x,-7,1.97);
+  }else if(n===4){ // アヒルの水鉢
+    art('M-26 -16 L26 -16 Q23 2 0 0 Q-23 2 -26 -16Z',TEAL,INK,1.93);
+    oval(0,-16,26,7,'#88dded',INK,1.74);oval(0,-16,21,4.5,'#42bad6',MILK,1.43);
+    duck(5*sin(t*2),-16+sin(t*3.48),1.26,t);
+  }else if(n===5){ // 風見鶏ポール
+    stick(0,-2,0,-63,3.5,TEAL);box(-11,-6,22,6,2.6,WOOD,INK,1.67);
+    stick(-19,-49,20,-49,1.55,GOLD);poly([-22,-55,-13,-49,-22,-43],CORAL,INK,1.4);
+    bird(0,-54,1.18,1,t,2);bolt(0,-49,3.5);
+  }else if(n===6){ // 木製ベンチ
+    for(const x of [-22,22])stick(x,0,x,-32,4.31,TEAL);
+    for(let j=0;j<3;j++)box(-29,-34+j*10,58,8,1.6,MAPLE,INK,1.53);
+    for(const x of [-22,22])bolt(x,-30,1.64);
+    cat(0,-14,.77,-1,t);
+  }else if(n===7){ // 小さな噴水
+    box(-17,-6,34,6,2.7,'#6b89a0',INK,1.46);
+    box(-6,-25,12,19,3.86,'#85b7c0',INK,1.7);
+    art('M-24 -26 L24 -26 Q22 -13 0 -14 Q-22 -13 -24 -26Z','#a7c3c2',INK,1.73);
+    oval(0,-26,24,5,'#6bd9e7',INK,1.49);
+    for(let j=0;j<5;j++){
+      const u=mod(t*1.34+j*.26,1),dx=j-2;
+      quad(0,-26,dx*5,-68+abs(dx)*5,dx*9,-26,'#83f3ff',2.3);
+      dot(dx*9*u,-26-(83-abs(dx)*10)*u*(1-u),2.11,MILK);
+    }
+    sparkle(3,-40,3.5+sin(t*5));
+  }else if(n===8){ // 乳母車
+    stick(-24,-37,6,-6,3,WOOD);
+    for(const x of [-14,14])wheel(x,-8,7.4);
+    art('M-22 -29 L22 -29 Q21 -10 0 -11 Q-20 -10 -22 -29Z','#ea7492',INK,1.7);
+    art('M1 -29 Q-1 -51 20 -47 Q26 -44 22 -29Z','#ffb3a3',INK,1.64);
+    line([3,-29,17,-46],CREAM,2);flower(0,-21,.69,MILK);
+  }else if(n===9){ // 石灯籠
+    box(-14,-6,28,6,2,'#aab3a8',INK,1.6);
+    box(-6,-26,12,20,2.73,'#909e9b',INK,1.7);
+    box(-13,-43,26,19,2,'#afbab1',INK,1.61);
+    box(-8,-40,16,13,2,'#fff199',INK,1.43);
+    poly([-20,-43,0,-55,20,-43],'#748d86',INK,1.85);dot(0,-56,4.71,'#bdd1be',INK,1.81);
+    push();alpha(lighting);glow(0,-33,22,'#ffe675e8');pop();
+  }else if(n===10){ // ガーデニング荷車
+    wheel(-16,-10,9.47);
+    stick(-20,-13,29,-25,2.74,WOOD);stick(10,-16,14,-1,2.9,WOOD);
+    pot(-6,-21,.6,3,t);
+    poly([-27,-26,17,-26,11,-12,-17,-12],'#40ada1',INK,1.58);
+    box(-29,-29,49,5,1.37,HONEY,INK,1.14);
+  }else{ // 街灯
+    streetLamp(0,1,.67,lighting);
+  }
+}
+function gifts(t,phase,sincePin){
+  const light=ease(phase-1.44);
+  for(let i=homes.length-1;i>=0;i--){
+    const col=mod(i*5+4,12),row=floor(i/12);
+    const sx=47+col*73.4+17*(row%3);
+    const sy=(row===0?796:763-7*(row%3))+sin(i*7.37)*5.4;
+    const k=row===0?1:row===1 ? .78:.64;
+    const p=i===homes.length-1?1+visibleTime(sincePin,16)*.33:1;
+    push(sx,sy,0,k*p);present(i,t,light);pop();
+  }
+}
+
+
+// 敷地脇の屋根付き木製コルク掲示板。ツタと金具は木枠の中に収める。
+const BOARD_X=1044;
+const pinColors=['#e64f3f','#269ab2','#f9b528','#e07089','#45a461'];
+function thumbtack(x,y,k,color){
+  push(x,y,0,k);
+  oval(2.1,4.1,6,3.81,'#41232d5e',null,0,.55);
+  dot(0,0,5.71,tint(color,INK,.38),INK,1.07);dot(-.6,-1.77,5.24,color,INK,.96);
+  oval(-2.36,-3.61,1.72,1.21,MILK,null,0,-.56);pop();
+}
+function cottageLogo(x,y,k){
+  push(x,y,0,k);
+  box(-11,0,22,9,1,WOOD,INK,1.16);
+  box(8,-16,5,13,.7,WOOD,INK,1.14);
+  poly([-15,-4,0,-17,15,-4,15,13,-15,13],CREAM,INK,1.73);
+  poly([-21,-5,0,-22,21,-5,17,-1,0,-14,-17,-1],CORAL,INK,1.67);
+  box(-4,2,8,11,2.08,TEAL,INK,1.23);
+  for(const j of [-1,1])box(j*9.18-2.74,1,5.46,6,1,GOLD,BARK,1.07);
+  dot(0,-6,3.27,'#92dae8',BARK,1.25);dot(1.96,8,.9,GOLD);
+  line([-18,14,18,14],BARK,2.18);pop();
+}
+function plank(x,y,w,h,c){
+  box(x,y,w,h,3.52,c,INK,2.43);
+  const vertical=h>w;
+  push(x+3.1,y+3.4,vertical?PI/2:0,1,vertical?-1:1);
+  const l=(vertical?h:w)-6.54,b=(vertical?w:h)-6.41;
+  line([0,0,l,0],'#ffe499ad',2.4);
+  line([0,b,l,b],'#7436278f',2.47);
+  for(let i=0;i<l/37;i++){
+    const p=i*37+hash(i*34)*4,q=b*(.29+.46*hash(i*75+2));
+    quad(p,q,p+13,q+3.17,min(p+29,l),q,'#6f312b67',1.05);
+    if(i%4===2)oval(p+9,q-2.56,5.32,1.63,null,'#753b335e',1.1);
+  }
+  pop();
+}
+function buildBoard(){
+  return paper(276,820,2,()=>{
+    push(138,0);
+    oval(0,766,132,19,SHADOW);
+    for(const s of [-1,1]){
+      plank(96*s-12,85,24,683,'#b56a39');
+      box(s*96-15,735,30,31,4,'#558485',INK,2.71);
+      bolt(s*96,746,4.2);
+      stick(s*95,747,s*41,713,10,WOOD);
+    }
+    box(-129,109,258,614,9,'#803e2f',INK,3.24);
+    box(-117,121,234,581,4,gradient(0,121,0,700,'#b76537','#dc9351','#d48748'),'#76362b',3.34);
+    push();setClip(-114,125,228,574,1.2);
+    for(let i=0;i<2450;i++){
+      const x=hash(i*19+3)*228-114,y=126+hash(i*29+6)*576;
+      oval(x,y,.42+hash(i+.6)*1.63,.57+hash(i+11)*.64,i%3?'#70382a33':'#fff7bd5a',null,0,i*3.9);
+    }
+    fill(-115,119,230,74,gradient(0,122,0,198,'#783c2c68','#763b2c00'));
+    fill(-114,128,18,579,gradient(-114,0,-96,0,'#542b2c47','#77322700'));
+    pop();
+    for(const s of [-1,1]){
+      plank(s*121-8,104,16,608,'#d48846');
+      for(const y of [149,415,687])bolt(s*121,y,4.1,'#c39b73');
+    }
+    plank(-129,103,258,25,'#c16b37');
+    plank(-130,700,260,24,'#be7135');
+    plank(-133,690,266,16,'#edaa56');
+    poly([-128,106,0,24,128,106],gradient(0,24,0,106,'#bc5735','#ffbd56'),INK,2.66);
+    for(let j=0;j<3;j++){
+      const y=52+18*j,w=(y-22)*1.53;
+      line([-w,y,w,y],'#78352b87',2.18);line([-w,y+2,w,y+2],'#ffdc859e',1.69);
+    }
+    for(const s of [-1,1]){
+      push(0,24,s*.553,s,1);
+      box(-3,-3,156,17,3.33,'#8b392d',INK,2.78);
+      for(let j=0;j<8;j++){
+        const x=j*18.8;
+        box(x,-7,19.8,17.8,4.56,j%2?'#e94f3b':'#fa7540','#813430',2.25);
+        line([x+4,-3.5,x+15,-3.5],'#ffb16a',2.61);
+      }
+      pop();
+    }
+    box(-11,15,22,15,6,'#ed663c','#813430',2.04);shine(-7,19,12);
+    dot(0,84,34.34,'#a44b32',INK,2.81);
+    dot(0,84,30.71,'#fff0b9',BARK,1.64);
+    dot(0,84,27.66,null,MAPLE,1.36);
+    cottageLogo(0,87,1.14);
+    for(const s of [-1,1]){
+      bolt(s*111,116,4.9);
+      push(s*45,92,s*.11,s,1);
+      quad(-8,0,14,4,37,-6,'#ffed95',2.39);
+      for(let j=0;j<4;j++){
+        oval(7+j*7,-4-j*.71,2.83,5.69,'#ffed95',null,0,-.65);
+      }
+      pop();
+    }
+    for(const s of [-1,1]){
+      push(s*121,s<0?122:698,0,-s,s<0?1:-1);
+      bez(5,0,11,25,-13,37,1,78,PINE,2.63);
+      for(let j=0;j<6;j++)leaf(sin(j)*4,j*12+8,j%2?1.5:-1.06,.86,j%2?'#81ba52':'#56a356');
+      flower(2,16,1.18,'#fff0a3');flower(-2,43,.83,'#ff8e70');pop();
+    }
+    thumbtack(-89,145,1.04,'#61b7b4');thumbtack(57,151,1.12,'#f7b432');
+    thumbtack(99,666,.94,'#e75846');
+    for(const s of [-1,1]){
+      tuft(s*110,771,1.83,PINE);tuft(s*86,771,1.33,LEAF);
+      flower(s*108,749,1.05,'#fff0b4');
+    }
+    pop();
+  });
+}
+let boardArt;
+function bulletin(t,phase){
+  if(!boardArt)boardArt=buildBoard();
+  g.drawImage(boardArt,BOARD_X-138,0,276,H);
+  const light=ease(phase-1.37);
+  if(light>0){
+    push();alpha(light);
+    glow(BOARD_X,94,126,'#ffdf6355');
+    glow(BOARD_X,723,98,'#ffcd6542');pop();
+  }
+  bird(BOARD_X+74,59,1.06,-1,t,1);
+  pot(966,774,1.46,3,t,'#399894');pot(1139,777,1.47,1,t);
+  cat(1050,774,1.86,1,t,'#f6a349');
+}
+
+
+// 着地した部屋ごとに一度だけ撮影。次の棟には持ち越さず、保存する設計図にも混ぜない。
+// 二列時に見せる家具の位置、住人の顔と手元を囲む中心、拡大率。いずれも部屋の座標。
+const photoViews={
+  hall:   [58,164,44,1.08],  kitchen:[163,118,43,.95],
+  kids:   [157,57,22,1.81],  bedroom:[218,173,38,1.1],
+  studio: [302,268,43,1.03], garden: [80,197,36.5,1],
+  music:  [61,116,40.5,1],   bath:   [TUB_X+20,TUB_X,TUB_Y,.99]
+};
+const SNAP_W=424,SNAP_H=204;
+function roomPhoto(r,i,phase){
+  const sky=betweenColors(skyColors,phase);
+  return paper(SNAP_W,SNAP_H,2.25,()=>{
+    fill(0,0,SNAP_W,SNAP_H,gradient(0,0,0,SNAP_H,sky[1],sky[2],sky[4]));
+    drawRoom({...r,x:SNAP_W/2,y:SNAP_H/2,lockAngle:r.a,age:1.3,jolt:0,swing:0},
+      r.born,roomLight(i,phase));
+  });
+}
+function photoDetail(cv,r,w,h,pack){
+  const [furnitureX,px,py,zoom]=photoViews[r.kind];
+  const origin={x:SNAP_W/2,y:SNAP_H/2,a:r.a};
+  const detail=at(origin,furnitureX-X,0);
+  const jump=r.kind==='kids'?5*abs(sin(r.born*3.57)):0;
+  const person=at(origin,px-X,py-Y-jump);
+  if(r.kind==='bath'){
+    person.x+=SEAT;person.y+=surfaceLevel(r.a)-10.5;
+  }
+  // 写真紙は水平に。部屋の梁と空の境を残し、積んだ時の傾きをそのまま写す。
+  const u=4-w/2,v=3.5-h/2,k=mix(.53,.58,pack);
+  const left=mix(-SNAP_W*.5*k,-24-detail.x*k,pack);
+  const top=mix(-SNAP_H*.5*k,-detail.y*k,pack);
+  push();setClip(u,v,w-8,h-8,1.5);
+  g.drawImage(cv,clamp(left,-u-SNAP_W*k,u),top,SNAP_W*k,SNAP_H*k);
+  pop();
+  box(u,v,w-8,h-8,1.5,null,'#704136',1);
+  // 同じ原画から切り抜くので、丸窓のポーズ・傾き・湯の高さも撮影した瞬間と一致する。
+  const radius=h*.5-7,crop=radius/zoom,sx=cv.width/SNAP_W,sy=cv.height/SNAP_H;
+  push(w/2-radius-6,-.5);
+  dot(1,1.5,radius+2.7,'#4a253557');
+  dot(0,0,radius+2.35,CREAM,BARK,1.06);
+  push();dot(0,0,radius,MILK);g.clip();
+  g.drawImage(cv,(person.x-crop)*sx,(person.y-crop)*sy,2*crop*sx,2*crop*sy,
+    -radius,-radius,2*radius,2*radius);
+  pop();
+  dot(0,0,radius,null,'#fffef2',1.45);
+  pop();
+}
+function boardPhotos(){
+  // 最初は一階から上へ。最初のチラシができたら下段に二列で写真を寄せる。
+  const pack=homes.length===0?0:homes.length===1?ease((time-atPhoto)/.38):1;
+  const w=mix(216,106,pack),h=mix(64,62,pack);
+  if(pack>0){
+    push(BOARD_X,411);alpha(pack);
+    quad(-105,0,0,8,105,0,'#7f412d',3.6);
+    quad(-105,-1,0,7,105,-1,'#ffdb8c',1.7);
+    for(const s of [-1,1])bolt(s*105,0,3.3,CREAM);
+    pop();
+  }
+  for(let i=0;i<game.roomPhotos.length;i++){
+    const r=game.rooms[i],d=time-r.born;
+    const side=i%2?1:-1,x=BOARD_X+side*55*pack;
+    const y=mix(652-i*69,653-floor(i/2)*67,pack);
+    const bounce=visibleTime(d,19);
+    push(x,y,0,.78+.22*ease(d/.16)+.046*bounce);
+    box(-w/2+2,-h/2+3,w,h,2.8,'#46243b59');
+    box(-w/2,-h/2,w,h,2.8,MILK,'#8b533b',1.25);
+    photoDetail(game.roomPhotos[i],r,w,h,pack);
+    thumbtack(-w*.16,-h/2+2,.72+.24*bounce,choose(pinColors,i+1));
+    pop();
+  }
+}
+
+
+// 絵だけの不動産チラシ。縮小転写にも建築時と同じ断面・住人・配管・湯面を使う。
+const FW=510,FH=690,FX=527,FY=410;
+const thumbnails=new WeakMap();
+// 確定した八部屋の形だけで絵柄を決める。昔の設計図からも同じ印を復元できる。
+const stampKinds=new WeakMap(),STAMP_HIT=.51;
+function stampKind(rooms){
+  const tilt=max(...rooms.map(r=>abs(r.a)));
+  const shifts=rooms.slice(1).map((r,i)=>r.x-rooms[i].x);
+  const overhang=max(...shifts.map(abs));
+  const turns=shifts.filter((d,i)=>i>0&&d*shifts[i-1]<0&&min(abs(d),abs(shifts[i-1]))>=SLIDE_MIN).length;
+  if(overhang<=RW*.32&&tilt<11*RAD)return 'ruler';
+  if(turns>=4||-highest(rooms)>=RH*9.75)return 'cloud';
+  if(abs(rooms[7].a)===tilt&&tilt>=12*RAD)return 'duck';
+  return 'crown';
+}
+function stampArt(kind){
+  const ink={crown:'#c5304a',ruler:'#177867',cloud:'#6352ae',duck:'#b94c1e'}[kind];
+  const rim=[];
+  for(let i=0;i<48;i++){
+    const a=TAU*i/48,r=i%2?42:45;
+    rim.push(sin(a)*r,cos(a)*r);
+  }
+  poly(rim,'#fff8da',ink,3.3);
+  dot(0,0,38,null,ink,2.3);
+  for(let i=0;i<24;i++){
+    const a=TAU*i/24;
+    dot(sin(a)*41.4,cos(a)*41.4,1.26,ink);
+  }
+  if(kind==='ruler'){
+    push(0,0,-.55);
+    box(-29,-11,58,23,3,'#93e3bd',ink,3.4);
+    for(let j=0;j<8;j++){
+      const x=-10+j*4.72;
+      line([x,-10,x,j%2?-4:1],ink,2.36);
+    }
+    dot(-20,.5,4.2,CREAM,ink,2.5);pop();
+    sparkle(-13,-19,8,ink);sparkle(13,20,6,ink);
+  }else if(kind==='cloud'){
+    art('M-19 9 C-36 7 -31 -13 -17 -12 C-14 -30 11 -30 14 -15 C32 -18 36 7 20 9Z',
+      '#b4e7fa',ink,3.3);
+    dot(-7,-7,2.3,ink);dot(7,-7,2.3,ink);
+    quad(-4,-2,0,3,4,-2,ink,2.25);
+    line([-18,18,-6,15,3,24,17,17],ink,4.34);
+  }else if(kind==='duck'){
+    push(1,13,0,2.06);
+    duck(0,0,1,0,1);pop();
+    for(let j=0;j<2;j++){
+      const x=-18+j*8;
+      bez(x,-10,x+5,-15,x-4,-16,x+1,-21-j*5,ink,2.68);
+    }
+    bez(-22,18,-10,24,6,14,21,19,ink,3.5);
+  }else{
+    poly([-25,-14,-11,-3,0,-23,11,-3,25,-14,19,12,-19,12],'#ffc548',ink,3.45);
+    box(-20,11,40,8,2.7,'#ffe375',ink,3.15);
+    for(const j of [-1,0,1])dot(j*25,j?-14:-23,3.76,'#ffed99',ink,2.48);
+    star(0,1,7.75,ink);
+    for(const s of [-1,1])quad(28*s,1,30*s,9,26*s,13,ink,2.33);
+  }
+  // 印泥が紙の繊維にかすれる小さな点。
+  for(let i=0;i<68;i++){
+    const a=i*2.4,r=37+hash(5*i)*7;
+    dot(sin(a)*r,cos(a)*r,.46+.55*hash(i),'#fff6d8b5');
+  }
+}
+function flyerStamp(home,d=Infinity){
+  const press=ease(1+d/.145);
+  if(!press)return;
+  if(!stampKinds.has(home))stampKinds.set(home,stampKind(home.rooms));
+  const kind=stampKinds.get(home);
+  const scale=1+.52*(1-press)-(d<.56 ? .18*visibleTime(d,33):0);
+  push(441+9*(1-press),625-19*(1-press),-.16*press,scale);
+  alpha(press);
+  imprint('stamp-'+kind,-48,-48,96,96,()=>stampArt(kind),3);
+  if(d>0&&d<.39){
+    const u=d/.39;
+    for(let i=0;i<9;i++){
+      const a=i*TAU/9,r=47+17*u;
+      sparkle(sin(a)*r,cos(a)*r,(i%2?6:10)*sin(PI*u),i%2?CORAL:GOLD);
+    }
+  }
+  pop();
+}
+function emblem(x,y,k,id){
+  const accent=['#df8b24','#e85b47','#d2575b','#348c9c','#549449','#a664b2'][id];
+  push(x,y,0,k);
+  dot(0,0,26.42,'#fff9e1',accent,1.86);
+  dot(0,0,23.37,null,accent,1.14);
+  if(id===0){
+    dot(0,0,10.1,'#ffd346',accent,1.91);
+    for(let j=0;j<10;j++){
+      push(0,0,j*TAU/10);line([0,13.58,0,18.15],accent,2.57);pop();
+    }
+  }else if(id===1){
+    // 温泉の湯気を三本の曲線で描く。
+    arc(0,-3,17.56,.54,PI-.54,accent,2.67);
+    arc(0,-5,14.33,.89,PI-.89,accent,2.22);
+    for(let j=-1;j<=1;j++){
+      const px=j*8;
+      bez(px,3,px+6,-6,px-6,-7,px,-16+abs(j)*4,accent,2.38);
+    }
+  }else if(id===2){
+    // 花丸ハンコ
+    for(let j=0;j<10;j++){
+      const a=j*TAU/10;
+      dot(13*sin(a),13*cos(a),5.72,'#ffe5d7',accent,1.71);
+    }
+    dot(0,0,12.09,'#ffe5d7',accent,1.37);
+    const swirl=[];
+    for(let i=0;i<59;i++){
+      const a=i*.225,r=1+i*.154;
+      swirl.push(sin(a)*r,cos(a)*r);
+    }
+    line(swirl,accent,1.85);
+  }else if(id===3){
+    bird(1,13,1.33,1,0,1);
+  }else if(id===4){
+    leaf(0,12,-.6,1.22,'#67ae55');leaf(0,12,1.02,1.23,'#92c552');flower(0,-6,1.37,CORAL);
+  }else{
+    push(0,0,.71);dot(0,-9,6.94,null,accent,3.48);
+    line([0,-2,0,15,7,15],accent,4.18);line([0,9,6,9],accent,3.3);pop();
+  }
+  pop();
+}
+function goldStar(x,y,r){
+  star(x,y+1.8,r,'#7033429c');
+  star(x,y,r,gradient(0,y-r,0,y+r,'#fffbc3','#ffcf37','#fc8323'),'#a8532c',1.47);
+  star(x,y-.13*r,.65*r,'#ffe889');
+  sparkle(x-.15*r,y-.24*r,.32*r,'#ffffff');
+}
+function flyerRibbon(){
+  for(const s of [-1,1]){
+    push(FW*.5,41,0,s,1);
+    // 両端を折り返した赤いリボン。紙の上の影と金の縁取り。
+    poly([141,-8,225,-13,209,3,225,17,147,21],'#bc3936','#8a3d37',2);
+    poly([147,21,176,10,145,4],'#7f3140','#8a3d37',1.61);
+    art('M17 -16 Q98 -8 176 -17 L176 11 Q98 20 17 14Z',
+      gradient(18,0,176,0,'#aa3444','#ee503d','#ff8051','#e4473b'),'#9a4034',2.12);
+    quad(24,-12,98,-4,172,-13,'#ffe192',1.89);
+    quad(24,10,98,16,172,7,'#ffbb62',1.57);
+    for(let i=0;i<5;i++){
+      const x=49+i*27;
+      if(i%2===0)flower(x,0,.91,'#ffecb1',.35);
+      else{oval(x-4,0,6.4,2.55,CREAM,null,0,.55);oval(x+4,0,6.4,2.55,CREAM,null,0,-.55)}
+    }
+    pop();
+  }
+  dot(FW/2,42,32,gradient(0,9,0,74,'#fff6ac','#ffa332','#ffdf74'),'#a54531',2.29);
+  dot(FW/2,42,27.5,'#fff9dd','#b85337',1.42);
+  cottageLogo(FW/2,46,1.19);
+}
+function portrait(home){
+  const levels=poses(home.rooms,home.t),r=roofPose(levels[7]);
+  const peak=at(r,0,-83),pts=levels.flatMap(p=>shapeCorners(p));
+  const lowX=min(-232,...pts.map(p=>p.x))-28,highX=max(232,...pts.map(p=>p.x))+28;
+  const minY=min(peak.y-76,chimneyTop(r).y-87);
+  const k=min(454/(highX-lowX),469/(42-minY));
+  const tx=FW*.5-(highX+lowX)*k*.5,ty=548-27*k;
+  const roofY=ty+peak.y*k,crownX=tx+peak.x*k,crownY=max(95,roofY-23);
+  const crownRadius=min(12.5,(roofY-crownY)*.6);
+  box(16,69,FW-32,505,22,gradient(0,69,0,574,'#f8b043','#fff9bc','#d67b2c','#ffe47c','#eb8e30'),'#9d512f',2.13);
+  push();setClip(22,75,FW-44,493,16);
+  fill(22,75,FW-44,493,gradient(0,75,0,564,'#172955','#475d9d','#be8ca5'));
+  // 光の中心を実際の屋根の頂点に合わせる。煙突や住人の前には飾りを重ねない。
+  push(crownX,crownY+54);
+  const rays=g.createRadialGradient(0,0,0,0,0,370);
+  rays.addColorStop(0,'#ffe79861');rays.addColorStop(1,'#ffcc7000');
+  for(let i=0;i<16;i++){
+    push(0,0,i*TAU/16);
+    poly([0,0,-29,-370,29,-370],rays);
+    pop();
+  }
+  glow(0,0,156,'#ffe38b77','#ffce6c00');pop();
+  for(let i=0;i<48;i++){
+    const x=25+hash(i*12.5)*459,y=84+hash(i*3.8+27)*424;
+    if(i%6===0)sparkle(x,y,2.05+2.57*hash(i*4),'#fff6b1');
+    else dot(x,y,1.13,'#fff6d7');
+  }
+  sun(crownX>FW*.5?80:430,134,24,home.t,true);
+  glow(crownX,crownY,32,'#ffda5dbf');
+  goldStar(crownX,crownY,crownRadius);
+  for(const s of [-1,1])sparkle(crownX+s*(9+crownRadius),crownY+4,crownRadius*.42,'#fff7bc');
+  oval(114,586,272,83,'#416579');oval(431,588,200,77,'#395876');
+  oval(FW/2,572,288,37,'#62a77f');
+  oval(tx,ty+29*k,238*k,16*k,'#22385578');
+  push(tx,ty,0,k);
+  masonry();building(home.rooms,home.t,3,home.roofTime,0);pop();
+  for(const s of [-1,1]){
+    push(FW/2+s*203,560,0,-s,1);
+    for(let i=0;i<4;i++)tuft(i*7-15,1,1.21+.24*sin(i),'#3b8263');
+    flower(-7,-8,.98,'#ffc64f');flower(11,-6,.78,CREAM);pop();
+  }
+  pop();box(22,75,FW-44,493,16,null,'#773d37',3.32);
+  box(25,78,FW-50,487,13,null,'#ffe9a1',1.69);
+  for(const x of [24,FW-24])for(const y of [77,566]){
+    dot(x,y,6.1,'#e58632','#9d512f',1.42);
+    sparkle(x,y,5.54,'#fffac7');
+  }
+}
+function composeFlyer(home,scale){
+  return paper(FW,FH,scale,()=>{
+    box(1,1,FW-2,FH-2,13,gradient(0,0,0,FH,'#fff8d9','#ffefc0','#fff7df'),'#a05d3b',1.92);
+    box(9,9,FW-18,FH-18,9,null,'#d69456',1.91);
+    box(13,13,FW-26,FH-26,6,null,'#edc281',1.16);
+    for(let i=0;i<195;i++)dot(14+hash(i*45)*482,15+hash(i+1)*658,.91,'#b77d4638');
+    portrait(home);
+    flyerRibbon();
+    // 下段の六つの絵と星を少し左へ寄せ、右隅は建築スタンプ用に空ける。
+    for(let i=0;i<6;i++)emblem(54+61*i,608,.96,i);
+    for(let j=-2;j<=2;j++)goldStar(206+j*37,656+2*abs(j),17.6-2.54*abs(j));
+    for(const s of [-1,1]){
+      push(206,657,0,s,1);
+      line([95,0,164,0],'#d19245',2.1);
+      oval(162,0,6.32,3.17,'#d78d4a');
+      for(let j=0;j<3;j++){
+        oval(129+j*9,-4.58,5.43,2.32,'#d78d4a',null,0,.67);
+        oval(129+j*9,4.58,5.43,2.32,'#d78d4a',null,0,-.67);
+      }
+      pop();
+    }
+  });
+}
+// 大判は展示中だけ確保する。貼った後に残すのは設計情報と掲示用の小さな紙。
+function releasePrint(cv){
+  if(cv){cv.width=1;cv.height=1}
+}
+function smallPrint(home,large){
+  if(!thumbnails.has(home)){
+    // 一枚で掲示する時も細部を残す。大判を解放しても掲示用の紙は残る。
+    const scale=homes.length<2 ? .8:.5;
+    const cv=large?paper(FW,FH,scale,()=>{
+      g.imageSmoothingQuality='high';
+      g.drawImage(large,0,0,FW,FH);
+    }):composeFlyer(home,scale);
+    thumbnails.set(home,cv);
+  }
+  return thumbnails.get(home);
+}
+function pinSpot(i,n){
+  // 上段の一枚目は大きく、二枚目は少し重ねる。以降も全棟の絵とピンを残す。
+  if(n===1)return {x:BOARD_X,y:269,a:-.047,k:186/FW};
+  if(n===2)return {x:BOARD_X+(i?41:-41),y:i?316:222,a:i ? .058:-.061,k:122/FW};
+  const cols=ceil(sqrt(n)),rows=ceil(n/cols),row=floor(i/cols);
+  const dx=210/cols,dy=264/rows,count=min(cols,n-row*cols);
+  return {x:BOARD_X+dx*(i%cols-(count-1)/2),y:269+dy*(row-(rows-1)/2),
+    a:(hash(i*78+21)-.5)*.085,k:min(dx/FW,dy/FH)};
+}
+function currentSpot(i){
+  const n=homes.length,to=pinSpot(i,n),f=ease((time-atPhoto)/.38);
+  if(i===n-1||f>=1)return to;
+  const from=pinSpot(i,n-1);
+  return {x:mix(from.x,to.x,f),y:mix(from.y,to.y,f),a:mix(from.a,to.a,f),k:mix(from.k,to.k,f)};
+}
+function sheet(home,cv,x,y,a,k,depth,stampAge=Infinity){
+  push(x,y,a,k);
+  const u=-FW/2,v=-FH/2;
+  box(u+depth*.63,v+depth,FW,FH,14,'#28163143');
+  box(u+depth*.26,v+depth*.37,FW,FH,14,'#42172342');
+  g.drawImage(cv,u,v,FW,FH);
+  push(u,v);flyerStamp(home,stampAge);pop();pop();
+}
+function boardSheets(){
+  for(let i=0;i<homes.length;i++){
+    const p=currentSpot(i);
+    const waiting=homes[i]===game.photo&&time<game.stampAt;
+    sheet(homes[i],smallPrint(homes[i]),p.x,p.y,p.a,p.k,14,waiting?-1:Infinity);
+    const y=-FH*.5*p.k+min(7,36*p.k);
+    const bounce=i===homes.length-1?1+.58*visibleTime(time-atPin,20):1;
+    thumbtack(p.x-y*sin(p.a),p.y+y*cos(p.a),min(7*p.k,1.18)*bounce,choose(pinColors,i));
+  }
+}
+function hitSheet(x,y){
+  for(let i=homes.length-1;i>=0;i--){
+    const p=currentSpot(i),dx=x-p.x,dy=y-p.y;
+    if(abs(dx*cos(p.a)+dy*sin(p.a))<=p.k*FW*.5+1.7&&
+       abs(dy*cos(p.a)-dx*sin(p.a))<=p.k*FH*.5+1.7)return i;
+  }
+  return -1;
+}
+
+
+// クレーンの鉄骨、滑車、ワイヤー、開くフック。荷物を放すときだけフックが回る。
+function steelBeam(x1,y1,x2,y2,w=7){
+  const d=Math.hypot(x2-x1,y2-y1);
+  push(x1,y1,Math.atan2(y2-y1,x2-x1));
+  box(0,-w/2,d,w,1.31,'#ec8e29','#653c38',1.95);
+  fill(1,1-w/2,d-2,w*.42,'#ffd85b');
+  line([1,1-w/2,d-1,1-w/2],'#fff69c',.98);pop();
+}
+function stripes(x,y,w,h,r){
+  box(x,y,w,h,r,GOLD,INK,2.23);
+  push();setClip(x+1,y+1,w-2,h-2,r-1);
+  for(let i=-h;i<w+h;i+=17)poly([x+i,y,x+i+8,y,x+i+8-h*.54,y+h,x+i-h*.54,y+h],'#564048');
+  line([x+2,y+2,x+w-2,y+2],'#fff9b5aa',2.63);pop();
+}
+function mast(){
+  for(let j=0;j<10;j++){
+    const y=56+j*53;
+    steelBeam(5,y,45,y+53,6.6);steelBeam(45,y,5,y+53,5.98);
+    steelBeam(5,y+53,45,y+53,5.24);
+    bolt(25,y+26,3.65,'#dd8133');
+  }
+  steelBeam(4,27,4,591,12.1);steelBeam(46,27,46,591,12.1);
+  steelBeam(45,130,143,39,11.2);
+  for(let j=0;j<9;j++)bolt(46,56+j*53,3.5);
+  box(-11,65,93,78,9,GOLD,INK,3.13);
+  box(-6,73,81,47,5.4,gradient(0,73,0,120,'#326183','#91dce1'),INK,2.48);
+  poly([3,75,18,75,46,119,32,119],'#c7f1ff6b');
+  poly([30,75,36,75,64,119,58,119],'#c7f1ff6b');
+  steelBeam(46,74,46,119,4.93);
+  box(-6,65,91,8,3.84,'#ed8534',INK,2.25);
+  stripes(-4,128,79,12,2.41);
+  box(70,96,9,5,2.24,MAPLE,INK,1.03);
+}
+function makeTruss(){
+  return paper(SITE,67,2,()=>{
+    line([4,5,872,5],BARK,2.42);
+    for(let i=0;i<18;i++)line([5+i*51,4,5+i*51,15],BARK,2.41);
+    for(let j=0;j<18;j++){
+      const x=-3+j*50;
+      steelBeam(x,39,x+25,13,6.32);steelBeam(x+25,13,x+50,39,6.32);
+    }
+    steelBeam(-15,14,891,14,9.2);steelBeam(-15,40,895,40,10.56);
+    line([0,46,893,46],INK,3.5);
+    for(let j=0;j<18;j++){
+      bolt(22+j*50,14,2.86,'#cc692b');bolt(-3+j*50,40,3.29,'#ca6928');
+    }
+    box(873,7,25,41,4.44,'#ef9135',INK,2.48);stripes(877,10,17,34,2.68);
+    box(86,8,20,38,2.48,'#eb7d2b',INK,1.73);
+    bolt(96,15,3.22);bolt(96,39,3.22);
+  });
+}
+let steelArt;
+function pulley(x,y,r,angle){
+  push(x,y,angle);
+  dot(0,0,r,'#334c61',INK,1.88);
+  dot(0,0,r*.71,'#9bb9ba',INK,1.37);
+  for(let j=0;j<4;j++)dot(sin(j*PI/2)*r*.47,cos(j*PI/2)*r*.47,r*.14,INK);
+  bolt(0,0,r*.3,GOLD);pop();
+}
+function hook(crane,t){
+  if(!steelArt)steelArt=makeTruss();
+  const {x,tipX,tipY,shorten,up,open}=crane;
+  push(0,-up);
+  const d=-shorten*11,drum=1-.405*shorten;
+  g.drawImage(steelArt,0,d,SITE,67);
+  push(x,39+d);
+  for(const j of [-1,1])pulley(21*j,-1,11.37,x*.052);
+  box(-36,-1,72,17.6,5.71,'#de742c',INK,2.65);
+  stripes(-28,1,56,11.58,2.62);
+  for(const j of [-1,1])bolt(j*32,7,2.43);
+  pop();
+  for(const j of [-1,1]){
+    line([x+j*9,53+d,tipX+j*7*drum,tipY-23*drum],INK,3.45);
+    line([x+j*9+.3,53+d,tipX+j*7*drum+.3,tipY-23*drum],'#a2bec3',1.38);
+  }
+  push(tipX,tipY,0,drum);
+  push(0,-12,-open*1.16);
+  art('M-3 -4 C-3 2 -10 3 -8 9 C-6 18 6 16 8 6 L5 5 Q1 12 -2 8 Q-3 6 3 1 L3 -4Z','#79a0ac',INK,1.87);
+  quad(-6,8,-5,13,0,12,CREAM,1.33);pop();
+  box(-15,-34,30,21.23,5.47,'#f5a625',INK,2.4);
+  pulley(0,-23,8.66,t*2.4);
+  for(const j of [-1,1])bolt(j*11,-19,1.87);pop();pop();
+}
+function sling(p,crane){
+  for(const j of [-1,1]){
+    const o=at(p,j*140,-Y);
+    const x=CX+crane.z*o.x,y=GROUND+crane.z*o.y;
+    line([crane.tipX,crane.tipY,x,y],INK,3.95);
+    line([crane.tipX,crane.tipY-1,x,y-1],'#ffe09f',1.87);
+    push(x,y,p.a);
+    box(-7,-6,14,8,2.98,'#cc773c',INK,1.68);
+    bolt(0,-3,2.7);pop();
+  }
+}
+
+
+// 一場面の進行。鑑賞中の点灯やタップもゲームと同じ時計で進める。
+const SOAK_TIME=1.8,ROOF_FALL=.63,PHOTO_HOLD=2.26,FLY_TIME=.56;
+const LIGHT_DELAY=.42,LIGHT_STEP=.215,STEAM_AT=LIGHT_DELAY+7*LIGHT_STEP+.23;
+const NIGHT_TIME=STEAM_AT+3.55,REACT_TIME=.72;
+let time=0,airTime=0,atPhoto=-100,atPin=-100,game,review=null,lastFrame;
+function newHome(first=false){
+  if(game)game.roomPhotos.forEach(releasePrint);
+  game={
+    rooms:[],roomPhotos:[],order:roomOrder(homes.length),mode:first?'carry':'arrive',start:time,
+    origin:time,phase:0,fromLight:0,toLight:0,lightAt:time,
+    z:1,zFrom:1,zTo:1,zoomAt:time,drop:null,night:null,roofTime:-1,photo:null,print:null
+  };
+}
+function age(){return time-game.start}
+function change(mode){game.mode=mode;game.start=time}
+function ride(){
+  const n=game.rooms.length;
+  let shorten=ease((-highest(game.rooms)-360)/185);
+  if(game.mode==='settle')shorten=mix(game.drop.p.shorten,shorten,ease(age()/.58));
+  const a=(time-game.origin)*1.275+homes.length*1.794;
+  const x=RANGE*sin(a);
+  const restY=188-73*shorten+sin(a*2.04)*1.92;
+  return {x,y:(restY-GROUND)/game.z,
+    a:.032*sin(a+.74)+.006*sin(a*2.1),kind:game.order[n],age:0,jolt:0,
+    swing:.062*cos(a-.6),shorten,speed:abs(cos(a))};
+}
+function letGo(){
+  const p=ride(),goal=landing(game.rooms,p.x,p.kind);
+  const duration=max(.264,sqrt(max(0,2*(goal.y-p.y))/2480));
+  game.drop={p,goal,duration};
+  change('drop');sound.drop(duration);
+}
+function lockRoom(){
+  const room=Object.freeze({...game.drop.goal,born:time});
+  game.rooms.push(room);
+  const n=game.rooms.length,bath=n===8;
+  game.roomPhotos.push(roomPhoto(room,n-1,game.phase));
+  game.zFrom=game.z;game.zTo=cameraFor(game.rooms);game.zoomAt=time;
+  game.fromLight=game.phase;game.toLight=min(3,floor(n/2));game.lightAt=time;
+  sound.land(bath);change(bath?'soak':'settle');
+}
+function photograph(){
+  game.photo={rooms:game.rooms.slice(),t:time,roofTime:game.roofTime};
+  game.stampAt=time+STAMP_HIT;
+  sound.snap();
+  game.print=composeFlyer(game.photo,max(2,displayScale));
+  smallPrint(game.photo,game.print);
+  // お披露目の時点で掲示・保存を完了。大判を閉じる操作では二重に登録しない。
+  homes.push(game.photo);atPhoto=time;keepPlans();
+  change('show');
+}
+function sendFlyer(){
+  const p=flyerPosition();
+  // すぐに閉じても、掲示板まで飛んでいる紙の上で一度だけ押す。
+  game.stampAt=min(game.stampAt,time+.145);
+  game.leave={x:p.x,y:p.y,k:p.k,a:p.a};
+  change('fly');sound.flutter();
+}
+function tack(){
+  atPin=time;
+  releasePrint(game.print);game.print=null;
+  sound.pin();change('pin');
+}
+function step(dt){
+  airTime+=dt;
+  if(review){
+    review.f=clamp(review.f+dt*(review.closing?-5.5:4.65));
+    if(review.closing&&review.f<=0){
+      releasePrint(review.cv);review=null;
+    }
+    // 過去のチラシを開いても吊り荷と暮らしの動きは続ける。
+    // 落下中や撮影中は戻ったときに大事な一拍を見逃さないように待つ。
+    if(game.mode!=='carry')return;
+  }
+  const before=time;
+  time+=dt;
+  const state=game.mode,d=age();
+  if((state==='show'||state==='fly')&&before<game.stampAt&&time>=game.stampAt)sound.stamp();
+  game.phase=mix(game.fromLight,game.toLight,ease((time-game.lightAt)/.82));
+  game.z=mix(game.zFrom,game.zTo,ease((time-game.zoomAt)/.68));
+  if(state==='carry'){
+    if(!review)sound.ambient(time,ride().speed,game.rooms.length);
+  }else if(state==='drop'){
+    if(d>=game.drop.duration)lockRoom();
+  }else if(state==='settle'){
+    if(d>=.79){game.drop=null;change('carry')}
+  }else if(state==='soak'){
+    // ドスンの直後の一拍。滑車も軋み音も止め、湯と和音だけを残す。
+    const focus=min(1,(GROUND-62)/-highest(game.rooms));
+    game.z=mix(mix(game.zFrom,focus,ease(d/.48)),game.zTo,ease((d-1.31)/.49));
+    if(d>=SOAK_TIME){
+      game.z=game.zTo;
+      game.night={start:time,lit:0,taps:Array(8).fill(-Infinity)};
+      change('night');
+    }
+  }else if(state==='night'){
+    const n=game.night;
+    while(n.lit<8&&d>=LIGHT_DELAY+n.lit*LIGHT_STEP)sound.lightOn(n.lit++);
+    // タップの有無や回数で終了時刻を動かさない。最後の反応は屋根が降りる間も描く。
+    if(d>=NIGHT_TIME)change('roof');
+  }else if(state==='roof'){
+    if(d>=ROOF_FALL){game.roofTime=time;sound.roof();change('smoke')}
+  }else if(state==='smoke'){
+    if(d>=1.04)photograph();
+  }else if(state==='show'){
+    if(d>=PHOTO_HOLD)sendFlyer();
+  }else if(state==='fly'){
+    if(d>=FLY_TIME)tack();
+  }else if(state==='pin'){
+    if(d>=.39)newHome();
+  }else if(state==='arrive'){
+    if(d>=.57)change('carry');
+  }
+}
+function tapRoom(x,y){
+  const levels=poses(game.rooms,time),n=game.night;
+  for(let i=levels.length-1;i>=0;i--){
+    const p=levels[i],dx=(x-CX)/game.z-p.x,dy=(y-GROUND)/game.z-p.y;
+    if(abs(dx*cos(p.a)+dy*sin(p.a))>X||abs(dy*cos(p.a)-dx*sin(p.a))>Y)continue;
+    if(time-n.taps[i]>=REACT_TIME){
+      n.taps[i]=time;
+      sound.react(i,p.lockAngle);
+    }
+    return;
+  }
+}
+function tap(ev){
+  if(ev.cancelable)ev.preventDefault();
+  if(ev.isPrimary===false||ev.button>0||(ev.touches&&ev.touches.length!==1))return;
+  sound.awaken();
+  const atPoint=ev.touches?ev.touches[0]:ev;
+  const rect=gardenCanvas.getBoundingClientRect();
+  const x=(atPoint.clientX-rect.left)*W/rect.width,y=(atPoint.clientY-rect.top)*H/rect.height;
+  if(review){
+    if(!review.closing){review.closing=true;sound.flutter()}
+    return;
+  }
+  const index=hitSheet(x,y);
+  if(index!==-1){
+    if(index===homes.length-1&&game.print){
+      if(game.mode==='show')sendFlyer();
+      return;
+    }
+    review={index,f:0,closing:false,cv:composeFlyer(homes[index],max(2,displayScale))};
+    sound.flutter();return;
+  }
+  if(game.mode==='carry')letGo();
+  else if(game.mode==='night')tapRoom(x,y);
+  else if(game.mode==='show')sendFlyer();
+}
+function flyerPosition(){
+  if(game.mode==='show'){
+    const e=clamp(age()/.295),k=1-pow(1-e,3);
+    return {x:FX,y:FY+58*(1-k),k:.53+.47*k+.047*sin(e*PI),a:-.12*(1-k),shade:k};
+  }
+  const start=game.leave,end=pinSpot(homes.length-1,homes.length);
+  const f=ease(age()/FLY_TIME);
+  return {x:mix(start.x,end.x,f),y:mix(start.y,end.y,f)-101*sin(f*PI),
+    a:mix(start.a,end.a,f)+.178*sin(f*PI),k:mix(start.k,end.k,f),shade:1-f};
+}
+function shadeSite(amount,color){
+  // 中央の紙を引き立てつつ、左右の丘と掲示板は明るく残す。
+  push();alpha(amount);
+  fill(0,0,SITE,H,gradient(0,0,SITE,0,color+'38',color+'38',color,color,color,color+'00'));pop();
+}
+function showPrintedPaper(){
+  if(game.mode==='show'||game.mode==='fly'){
+    const p=flyerPosition();
+    shadeSite(.49*p.shade,'#14132e');
+    sheet(game.photo,game.print,p.x,p.y,p.a,p.k,13,time-game.stampAt);
+    if(game.mode==='show'&&age()<.29){
+      shadeSite((1-ease(age()/.29))*.94,'#fffde8');
+    }
+  }
+  if(review){
+    const s=currentSpot(review.index),v=ease(review.f);
+    shadeSite(.53*v,'#16132e');
+    sheet(homes[review.index],review.cv,mix(s.x,FX,v),mix(s.y,FY,v)-46*sin(PI*v),s.a*(1-v),mix(s.k,1,v),13);
+  }
+}
+
+
+// 描画用の吊り荷。落下は等加速度運動。x は放した瞬間から固定される。
+function loadInAir(){
+  const d=age(),mode=game.mode,z=game.z;
+  let p=null,visibility=1,drop=0;
+  if(mode==='carry')p=ride();
+  if(mode==='arrive'||mode==='settle'){
+    const f=ease((d-(mode==='arrive'?0:.22))/.57);
+    p=ride();p.y-=(1-f)*215/z;visibility=ease(f*2.9);
+  }
+  if(mode==='drop'){
+    const {p:start,goal,duration}=game.drop;
+    drop=clamp(d/duration);
+    p={...start,x:start.x,y:mix(start.y,goal.y,drop*drop),
+      a:mix(start.a,goal.a,ease((drop-.68)/.32)),swing:start.swing-.08*sin(drop*PI)};
+  }
+  return {p,visibility,drop};
+}
+function liftRig(load){
+  const {p,drop}=load,{mode,z}=game;
+  const d=age(),falling=mode==='drop';
+  if(!p&&mode!=='soak')return;
+  // 解放後も台車はサイン波上を滑り続け、部屋だけが放した横位置で落ちる。
+  const from=ride();
+  const high=from.shorten;
+  const tipX=CX+from.x*z,tipY=GROUND+from.y*z-Y*z-42+high*27;
+  const open=mode==='soak'?1:mode==='settle'?1-ease(d/.31):ease(drop*4);
+  const up=mode==='soak'?145*ease(d/.54):0;
+  const x=tipX+sin(from.a*20)*(12-6*high);
+  const minTip=88-24.77*high;
+  const rig={x,tipX,tipY:max(minTip,tipY-15*open),shorten:high,up,open,z};
+  if(p&&!falling&&load.visibility>.04){
+    push();alpha(load.visibility);
+    rig.tipY=max(minTip,min(rig.tipY,GROUND+(p.y-Y)*z-9));
+    if(GROUND+(p.y-Y)*z>rig.tipY)sling(p,rig);
+    pop();
+  }
+  hook(rig,time);
+}
+function impactPuffs(){
+  const n=game.rooms.length;
+  if(!n)return;
+  const r=game.rooms[n-1],d=time-r.born;
+  if(d>1.16)return;
+  const bath=n===8;
+  for(let j=0;j<(bath?42:23);j++){
+    const u=clamp((d-hash(j*3)*.092)/(.58+hash(j*7)*.49));
+    if(u<=0||u>=1)continue;
+    const side=j%2?1:-1;
+    const o=at(r,side*(117+78*hash(j*13)),Y-1);
+    const x=o.x+side*u*(17+hash(j)*55),y=o.y-u*(13+hash(j*79)*43)+21*u*u;
+    const k=(bath?12:8)*sin(PI*sqrt(u))*(.45+hash(j*3));
+    push();alpha(.78*(1-u));
+    if(j%5===0)sparkle(x,y,k+2.57,GOLD);
+    else oval(x,y,k,k*.81,bath?'#fffdf0':'#ffe4b2');
+    pop();
+  }
+  if(bath){
+    const o=at(r,0,10);
+    for(let j=0;j<30;j++){
+      const u=clamp((d-.017*j)/.64);
+      if(u<=0||u>=1)continue;
+      const side=sign((j%2)-.3),x=o.x+side*(26+hash(j*12)*45+u*31),y=o.y-6-u*88;
+      push();alpha(.93*sin(PI*u));
+      if(j%4===0)dot(x,y,3+u*6,'#d8fdff50',MILK,1.34);
+      else oval(x,y,5+u*14,4+u*15,'#fffdfa9e');
+      pop();
+    }
+  }
+}
+// 八部屋目を放した時から着地後の一拍まで。吊り荷・屋根・印刷には残さない。
+function bathFocus(load){
+  if(game.mode==='drop'&&load.p.kind==='bath')return ease(load.drop/.36);
+  if(game.mode==='soak')return 1-ease((age()-SOAK_TIME+.38)/.38);
+  return 0;
+}
+function bathMoment(p,focus){
+  if(!focus)return;
+  const o=at(p,TUB_X-X,TUB_Y-Y),z=game.z;
+  const x=CX+o.x*z,y=GROUND+o.y*z;
+  push();alpha(focus);
+  const shade=g.createRadialGradient(x,y,76*z,x,y,259*z);
+  shade.addColorStop(0,'#201d4700');shade.addColorStop(.46,'#201d472b');
+  shade.addColorStop(1,'#19183656');
+  fill(0,0,W,H,shade);
+  pop();
+}
+function render(){
+  const state=game.mode,t=airTime,light=game.phase,d=age(),z=game.z;
+  const colors=sky(t,light);
+  imprint('tower',0,0,154,608,mast,2);
+  distantHills(colors,light);lawn(t,light);
+  streetLamp(104,721,.96,ease(light-1.57));
+  mailbox(807,721,.99,'#4586ac');
+  bird(796,655,.93,-1,t,2);
+  const load=loadInAir(),focus=bathFocus(load);
+  push(CX,GROUND,0,z);
+  masonry();
+  if(state==='pin')alpha(1-ease(d/.39));
+  const descent=state==='roof'?1-pow(clamp(d/ROOF_FALL),2):game.roofTime>=0?0:1;
+  const bath=building(game.rooms,time,light,game.roofTime,descent,focus,game.night);
+  impactPuffs();
+  if(load.p&&load.visibility>0){
+    push();alpha(load.visibility);
+    drawRoom(load.p,time,roomLight(game.rooms.length,light),false,focus);pop();
+  }
+  pop();
+  liftRig(load);
+  gifts(t,light,time-atPin);
+  bulletin(t,light);
+  boardPhotos();
+  boardSheets();
+  bathMoment(load.p||bath,focus);
+  if(state==='pin'||state==='arrive'){
+    push();alpha((state==='pin'?ease(d/.39):1-ease(d/.48))*.92);
+    fill(0,0,SITE,H,'#fff7d3');pop();
+  }
+  showPrintedPaper();
+}
+function animationFrame(now){
+  const dt=lastFrame===undefined?0:clamp((now-lastFrame)*.001,0,.09);
+  lastFrame=now;
+  step(dt);render();requestAnimationFrame(animationFrame);
+}
+resize();newHome(true);
+window.addEventListener('resize',resize);
+document.addEventListener('visibilitychange',()=>{lastFrame=undefined});
+if(window.PointerEvent)gardenCanvas.addEventListener('pointerdown',tap,{passive:false});
+else{
+  gardenCanvas.addEventListener('touchstart',tap,{passive:false});
+  gardenCanvas.addEventListener('mousedown',tap,{passive:false});
+}
+gardenCanvas.addEventListener('contextmenu',ev=>ev.preventDefault());
+requestAnimationFrame(animationFrame);
+})();
+</script>
+</body>
+</html>

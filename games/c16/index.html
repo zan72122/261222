@@ -1,0 +1,3121 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#100f1b">
+<title>あめで 金魚を かく（飴細工）</title>
+<style>
+  :root { color-scheme: dark; background: #090b16; }
+  * { box-sizing: border-box; touch-action: none; -webkit-tap-highlight-color: transparent;
+      -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  html, body { position: fixed; inset: 0; margin: 0; width: 100%; height: 100%;
+               overflow: hidden; overscroll-behavior: none; }
+  body { background: radial-gradient(ellipse at 50% 8%, #2a1c23, #0d0e1a 68%, #070914); }
+  main { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
+         width: 100vw; height: 74.9634vw; overflow: hidden; }
+  canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%;
+           pointer-events: none; }
+  #light { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+</style>
+</head>
+<body>
+<main aria-label="あめで 金魚を かく">
+  <canvas id="stall" width="1366" height="1024" aria-hidden="true"></canvas>
+  <canvas id="heat" width="1366" height="1024" aria-hidden="true"></canvas>
+  <canvas id="sugar" width="1366" height="1024" aria-hidden="true"></canvas>
+  <div id="light" aria-hidden="true">
+    <canvas id="glass" width="1366" height="1024"></canvas>
+  </div>
+  <canvas id="air" width="1366" height="1024" aria-hidden="true"></canvas>
+</main>
+<script>
+(() => {
+  'use strict';
+
+  // 論理座標。盤・下絵・落下点の計算は表示倍率と切り離す。
+  const W = 1366, H = 1024, TAU = 2 * Math.PI;
+  const IRON = { x:123, y:112, w:1120, h:800, corner:30 };
+  const POT = { x:1130, y:207, diameter:180 };
+  const STICK = { x:550, y:644, length:340, width:7, lean:0.041 };
+  const TRAY = { x:513, y:947, lean:-1.55 };
+  const CUP = { mouth:110, beak:35, handle:240, lift:70, restX:924, restY:298 };
+  const POUR = { rich:5.5, thread:11.5, duration:14.0, normalSpeed:2500/14 };
+  const DOME = { radius:50, height:30 };
+  const RIBBON = { full:22, fine:5.2, last:4 };
+  const SET = { hot:0.8, glass:2.5, crystal:5.0 };
+  const MAX_STEAM = 35, POT_WISPS = 4, MAX_BUBBLES = 120;
+  const GROOVE = 3.5;
+  // 鍋、ひしゃく、盤上の飴に共通の色。厚みと冷え方で琥珀の濃度を選ぶ。
+  const AMBER = [[0,'#ffcd39'],[.28,'#ffad12'],[.53,'#f58107'],
+                 [.74,'#c34803'],[.93,'#812303'],[1,'#410e06']];
+  const clamp = (x,a=0,b=1) => x<a?a:x>b?b:x;
+  const mix = (a,b,t) => a + t*(b-a);
+  const sq = x => x*x;
+  function smooth(a,b,x) { const u=clamp((x-a)/(b-a)); return u*u*(3-2*u); }
+  function generator(seed) {
+    let n=seed>>>0;
+    return () => {
+      n=(Math.imul(n,1664525)+1013904223)>>>0;
+      return n/4294967296;
+    };
+  }
+  const dropsRandom = generator(4711), vaporRandom = generator(3251);
+  const stage = document.querySelector('main');
+  const light = document.getElementById('light');
+  const canvasById = id => /** @type {HTMLCanvasElement} */ (document.getElementById(id));
+  const base = canvasById('stall').getContext('2d', {alpha:false});
+  // 鉄板の映り込みと曇りは飴の下に置き、ガラス面に白い膜を重ねない。
+  const heatLayer = canvasById('heat').getContext('2d');
+  const air = canvasById('air').getContext('2d');
+  const sugar = canvasById('sugar').getContext('2d');
+  const fit = () => Math.min(innerWidth/W,innerHeight/H);
+  const pixelRatio = clamp(Math.max(fit(),1) * (window.devicePixelRatio||1),1,2);
+  function resize() {
+    const k=fit();
+    stage.style.width=W*k+'px';
+    stage.style.height=H*k+'px';
+  }
+  function resolution(c,r) {
+    c.canvas.width = Math.round(W*r);
+    c.canvas.height = Math.round(H*r);
+    c.setTransform(c.canvas.width/W,0,0,c.canvas.height/H,0,0);
+  }
+  resize();
+  window.addEventListener('resize',resize,{passive:true});
+  resolution(base,pixelRatio);
+  resolution(air,pixelRatio);
+  function buffer(w,h,read=false) {
+    const cvs=document.createElement('canvas');
+    cvs.width=w; cvs.height=h;
+    return cvs.getContext('2d',read?{willReadFrequently:true}:{});
+  }
+
+  function gradient(g,list) {
+    for (const stop of list) g.addColorStop(stop[0],stop[1]);
+    return g;
+  }
+  function linear(c,x,y,X,Y,...stops) {
+    return gradient(c.createLinearGradient(x,y,X,Y),stops);
+  }
+  function radial(c,x,y,r,...stops) {
+    return gradient(c.createRadialGradient(x,y,0,x,y,r),stops);
+  }
+  function oval(c,x,y,rx,ry,fill,angle=0) {
+    c.beginPath(); c.ellipse(x,y,rx,ry,angle,0,TAU); c.fillStyle=fill; c.fill();
+  }
+  function dot(c,x,y,r,fill) { oval(c,x,y,r,r,fill); }
+  function glow(c,x,y,rx,ry,color,angle=0) {
+    c.save(); c.translate(x,y); c.rotate(angle); c.scale(rx,ry);
+    c.fillStyle=radial(c,0,0,1,[0,color],[1,'rgba(0,0,0,0)']);
+    c.fillRect(-1,-1,2,2);
+    c.restore();
+  }
+  function rounded(x,y,w,h,r) {
+    const p=new Path2D();
+    p.moveTo(x+r,y);
+    p.arcTo(x+w,y,x+w,y+h,r);
+    p.arcTo(x+w,y+h,x,y+h,r);
+    p.arcTo(x,y+h,x,y,r);
+    p.arcTo(x,y,x+w,y,r);
+    p.closePath(); return p;
+  }
+  function paint(c,path,fill) { c.fillStyle=fill; c.fill(path); }
+  function stroke(c,path,color,width=1) {
+    c.strokeStyle=color; c.lineWidth=width; c.stroke(path);
+  }
+  function line(c,x,y,X,Y,color,width=1) {
+    c.beginPath(); c.moveTo(x,y); c.lineTo(X,Y);
+    c.strokeStyle=color; c.lineWidth=width; c.stroke();
+  }
+  function arc(c,x,y,rx,ry,from,to,color,w=1,rot=0) {
+    c.beginPath(); c.ellipse(x,y,rx,ry,rot,from,to);
+    c.strokeStyle=color; c.lineWidth=w; c.stroke();
+  }
+  function shadow(c,blur,color,x=0,y=0) {
+    c.shadowColor=color; c.shadowBlur=blur*pixelRatio;
+    c.shadowOffsetX=x*pixelRatio; c.shadowOffsetY=y*pixelRatio;
+  }
+  function unshadow(c) { c.shadowColor='transparent'; c.shadowBlur=c.shadowOffsetX=c.shadowOffsetY=0; }
+
+  // 琉金のひと筆。口先を起点に、背びれ、三つ尾、腹びれを経て閉じる。
+  // 680 × 420、約 1,956 px。折り返しは背・尾の外端と切れ込み・腹の6か所。
+  const fishCurve = [
+    [343,502],
+    [343,492,350,488,359,486],
+    [398,398,463,348,531,342],
+    [553,322,584,302,626,302],
+    [622,365,731,445,775,445],
+    [828,445,862,371,944,368],
+    [943,408,980,436,949,468],
+    [985,473,1023,495,1023,510],
+    [1023,526,985,550,953,555],
+    [985,586,951,614,960,650],
+    [881,645,824,580,766,580],
+    [713,580,643,667,637,722],
+    [606,717,581,695,563,674],
+    [467,668,393,600,359,527],
+    [348,525,343,519,346,512],
+    [347,509,343,507,343,502]
+  ];
+  const fish=new Path2D();
+  fish.moveTo(fishCurve[0][0],fishCurve[0][1]);
+  for (let i=1;i<fishCurve.length;i++) {
+    const [ax,ay,bx,by,x,y]=fishCurve[i];
+    fish.bezierCurveTo(ax,ay,bx,by,x,y);
+  }
+  fish.closePath();
+  const ironPath=rounded(IRON.x,IRON.y,IRON.w,IRON.h,IRON.corner);
+  // 串とヘラは動かせるよう、鉄板の焼き込みから分離しておく。
+  let phase='draw', phaseAt=0, gesture=null;
+  let joint=null, bamboo=null, wave=null, peel=null, viewer=null;
+
+  // 夜店の外のボケ光10個。手前の3灯とは奥行きを分けて描く。
+  const bokeh = [
+    [11,127,32,0],[82,18,42,1],[275,5,20,0],[483,26,33,0],[772,5,28,1],
+    [1030,9,38,0],[1309,44,43,1],[1350,256,25,0],[9,629,28,1],[1361,803,48,0]
+  ];
+  const lamps = [
+    {x:252,y:80, phase:0.25, speed:0.86},
+    {x:726,y:34, phase:2.19, speed:0.69},
+    {x:1196,y:124, phase:4.47, speed:0.93}
+  ];
+  function swing(t) {
+    for (const f of lamps) {
+      const u=t*f.speed+f.phase;
+      f.X=f.x+Math.sin(u)*39+Math.sin(u*1.67+2)*8;
+      f.Y=f.y+Math.cos(u*1.1)*13;
+      f.power=0.92+0.06*Math.sin(u*2)+0.02*Math.cos(u*3.91);
+    }
+  }
+  function drawNight(c) {
+    c.fillStyle=linear(c,0,0,0,H,[0,'#15182b'],[.34,'#190f1b'],[1,'#070b17']);
+    c.fillRect(0,0,W,H);
+    glow(c,700,10,770,380,'rgba(108,49,40,.4)');
+    for (const [x,y,r,ivory] of bokeh) {
+      glow(c,x,y,r*3,r*3.5,ivory?'rgba(255,171,61,.45)':'rgba(238,43,17,.48)');
+      c.save(); c.translate(x,y); c.scale(1,1.14);
+      const light=ivory?['#fff6b8','#ffc764','#e87123ba']:['#ffb25d','#ff642b','#de3315d9'];
+      dot(c,0,0,r*1.38,radial(c,0,0,r*1.38,[0,light[0]],[.39,light[1]],[.59,light[2]],[.75,light[2]],[1,'#59131300']));
+      glow(c,-r*.12,-r*.21,r*.53,r*.48,'rgba(255,240,187,.53)');
+      c.restore();
+    }
+  }
+
+  // 木目と鉄の細かい研磨跡は最初の一度だけ焼き込む。
+  const noiseTable=new Float32Array(256*256);
+  {
+    const rand=generator(113041);
+    for (let i=0;i<noiseTable.length;i++) noiseTable[i]=rand()-.5;
+  }
+  function noise(x,y) {
+    let i=Math.floor(x),j=Math.floor(y);
+    let u=x-i,v=y-j;
+    u=u*u*(3-2*u); v=v*v*(3-2*v);
+    const a=(j&255)<<8,b=((j+1)&255)<<8, l=i&255,r=(i+1)&255;
+    return mix(mix(noiseTable[a+l],noiseTable[a+r],u),
+               mix(noiseTable[b+l],noiseTable[b+r],u),v);
+  }
+  function woodPlank(c,x,y,len,wide,seed) {
+    const rand=generator(seed), g=buffer(len,wide);
+    const img=g.createImageData(len,wide), p=img.data;
+    const kx=len*(.18+rand()*.64),ky=wide*(.24+rand()*.32);
+    for (let j=0,i=0;j<wide;j++) {
+      const hidden=y+j>=IRON.y && y+j<IRON.y+IRON.h;
+      const edge=1-.19*Math.exp(-j/8)-.33*Math.exp((j-wide)/11);
+      for(let a=0;a<len;a++,i+=4) {
+        // 鉄板の裏に隠れる木目は計算しない。
+        if(hidden && x+a>IRON.x+IRON.corner && x+a<IRON.x+IRON.w-IRON.corner) continue;
+        const u=a/len;
+        const knot=Math.exp(-sq((a-kx)/96)-sq((j-ky)/17));
+        const grain=j+5*noise(a*.004+seed,j*.013)+.6*noise(a*.024,j*.09+seed)
+                    +knot*(j-ky)*1.38;
+        const wave=Math.sin(grain*.94+3*noise(a*.003,grain*.13+seed));
+        const fiber=noise(a*.018,grain*.92+seed);
+        const value=(.87+.13*Math.sin(Math.PI*u)+.09*Math.cos(u*15+seed))*edge;
+        const fine=12*(rand()-.5)+32*fiber+6*wave-22*sq(Math.max(0,wave))+
+                   32*noise(a*.003+seed,grain*.07)-21*knot;
+        p[i]=value*(192+fine); p[i+1]=value*(116+fine*.88); p[i+2]=value*(59+fine*.55);
+        p[i+3]=255;
+      }
+    }
+    g.putImageData(img,0,0);
+    c.save(); c.translate(x,y);
+    c.drawImage(g.canvas,0,0);
+    c.beginPath(); c.rect(0,0,len,wide); c.clip();
+    c.lineCap='round';
+    for(let k=0;k<245;k++) {
+      const a=rand()*len,b=rand()*wide,d=12+rand()*155;
+      const s=new Path2D();
+      s.moveTo(a,b); s.quadraticCurveTo(a+d*.42,b+rand()*2-1,a+d,b+rand()*2-1);
+      stroke(c,s,rand()<.62?'#4d1c1033':'#ffe6ab38',.3+rand()*.63);
+    }
+    // 切り出した檜の節
+    for(let k=0;k<7;k++) {
+      const r=k*3.7+3;
+      arc(c,kx,ky,r*1.68,r*.34,.22+k*.11,TAU-.25,'#53200942',.5+rand(),.036);
+    }
+    oval(c,kx,ky,10,2,'#53200955',.09);
+    c.fillStyle=linear(c,0,0,0,wide,[0,'#30150cba'],[.044,'#ffcd8150'],[.22,'#fcd79110'],
+      [.62,'#a1441900'],[.78,'#71351533'],[1,'#301102b8']);
+    c.fillRect(0,0,len,wide);
+    c.restore();
+    g.canvas.width=1;
+  }
+  function peg(c,x,y,r) {
+    dot(c,x,y+1,r+1,'#ffc87668');
+    dot(c,x,y,r+1,'#422314');
+    dot(c,x,y,r,radial(c,x-r*.3,y-r*.47,r*1.46,[0,'#f4ca8e'],[.21,'#c68444'],
+          [.62,'#87552b'],[.89,'#4a2d23'],[1,'#da9b4c']));
+    arc(c,x,y,r-.7,r-.7,3.52,5.1,'#ffdc93bd',.9);
+  }
+  function drawHinoki(c) {
+    const body=rounded(42,49,1282,930,21);
+    c.save(); c.translate(0,14);
+    shadow(c,23,'#08050aff',2,9); paint(c,body,'#351b17'); unshadow(c);
+    stroke(c,body,'#784120',1.6); c.restore();
+    c.save(); c.clip(body);
+    // 鉄板の下に通る横板。額縁のような留め継ぎを作らない。
+    for(let n=0;n<6;n++) {
+      const y=49+n*155;
+      woodPlank(c,42,y,1282,155,312+n*103);
+      if(n) {
+        line(c,42,y,1324,y,'#38180fc9',2.4);
+        line(c,42,y+2,1324,y+2,'#ffdb928a',1);
+      }
+      for(const x of [62,1304]) peg(c,x,y+21,4.6);
+    }
+    glow(c,297,42,400,141,'#ffb44b51');
+    glow(c,1070,89,291,174,'#fa85273b');
+    glow(c,680,1000,514,190,'#ffb44937');
+    c.restore();
+    stroke(c,body,'#2c1211',4);
+    stroke(c,rounded(45,52,1276,924,18),'#ffc3729c',1.8);
+    stroke(c,rounded(48,55,1270,918,16),'#512009a1',1);
+  }
+
+  // 縁の研磨された面にだけ強い明暗を置き、平らな作業面には鈍い反射を残す。
+  function steel(c,x,y,X,Y) {
+    return linear(c,x,y,X,Y,[0,'#454c56'],[.064,'#b7cad4'],[.105,'#f4f6f0'],
+      [.18,'#87919a'],[.29,'#404955'],[.46,'#c1cace'],[.51,'#f5e5ca'],
+      [.57,'#697785'],[.71,'#303a47'],[.83,'#98a6b2'],[.92,'#e5d6be'],[1,'#505557']);
+  }
+  function screw(c,x,y,turn) {
+    c.save(); c.translate(x,y);
+    dot(c,0,.85,6.7,'#eef6ff66');
+    dot(c,0,0,6.5,'#151d24');
+    dot(c,0,0,5.35,linear(c,-3,-5,2,5,[0,'#d1d7d6'],[.53,'#687582'],[1,'#363a3d']));
+    c.lineCap='round'; c.rotate(turn);
+    line(c,-3.4,.6,3.4,.6,'#e4e8df8c',1.8);
+    line(c,-3.4,-.2,3.4,-.2,'#1c2630',1.6);
+    c.restore();
+  }
+  function drawIron(c) {
+    const {x,y,w,h,corner}=IRON;
+    const plate=d=>rounded(x-d,y-d,w+d*2,h+d*2,corner+d);
+    const outer=plate(15);
+    c.save(); c.translate(0,10);
+    shadow(c,15,'#1d0e0af5',3,8);
+    paint(c,outer,'#111820'); unshadow(c);
+    stroke(c,outer,'#2a1b19',2);
+    paint(c,outer,linear(c,x-15,0,x+w+15,0,[0,'#272e35'],[.06,'#596067'],
+          [.17,'#252833'],[.38,'#48505a'],[.64,'#191d25'],[.94,'#565452'],[1,'#232931']));
+    stroke(c,outer,'#080e17ba',1.8);
+    c.restore();
+    paint(c,outer,steel(c,x-18,y,x+w+14,y+h*.23));
+    stroke(c,outer,'#15191c',1.8);
+    stroke(c,plate(13.6),linear(c,0,y-15,0,y+h+12,[0,'#fffbe2'],[.22,'#ced7de'],
+          [.57,'#455160'],[1,'#161b22']),2.1);
+    stroke(c,plate(10.6),'#11192499',1.15);
+    stroke(c,plate(7.5),steel(c,x+w,y+h,x,y+h*.59),5);
+    stroke(c,plate(4.1),'#192129c9',2.7);
+    stroke(c,plate(2.3),'#ffefd9a0',1.2);
+
+    const grain=buffer(w,h), img=grain.createImageData(w,h), p=img.data, rand=generator(37011);
+    for(let j=0,i=0;j<h;j++) for(let a=0;a<w;a++,i+=4) {
+      const d=Math.min(a,j,w-a,h-j);
+      const band=noise(a*.003,j*.012+205);
+      const grainY=j+.37*Math.sin(a*.004+j*.005);
+      const brushed=12*noise(a*.011,grainY*.92)+5*noise(a*.046,grainY*1.85);
+      const m=66+9*band+brushed+3*(rand()-.5)-22*Math.exp(-d/17);
+      p[i]=m-6; p[i+1]=m+3; p[i+2]=m+13; p[i+3]=255;
+    }
+    grain.putImageData(img,0,0);
+    c.save(); c.clip(ironPath);
+    c.drawImage(grain.canvas,x,y); grain.canvas.width=1;
+    // 天幕と夜空が斜めに映る帯。幅を広く取り、中央の琥珀色に明度差を残す。
+    c.fillStyle=linear(c,x-40,y+92,x+w+20,y+h*.54,
+      [0,'#121a288a'],[.096,'#90a7b83b'],[.164,'#d2e4e855'],[.20,'#afc4cf4a'],
+      [.30,'#a7bac617'],[.42,'#1123324c'],[.57,'#7e939c18'],[.68,'#21304422'],
+      [.79,'#cedce445'],[.835,'#f3dfc141'],[.90,'#a5b7c529'],[1,'#1b263752']);
+    c.fillRect(x,y,w,h);
+    c.fillStyle=linear(c,0,y,0,y+h,[0,'#fff0d236'],[.12,'#889fb11a'],
+      [.33,'#18263506'],[.74,'#101f3221'],[.89,'#718b9c1a'],[1,'#dee7e837']);
+    c.fillRect(x,y,w,h);
+    glow(c,343,113,399,245,'#ffb25d39');
+    glow(c,1128,232,268,208,'#ff923531');
+    // 細いヘアラインと一対の明暗を持つ擦り傷。粒状の粉に見えないよう横方向に揃える。
+    c.lineCap='round';
+    for(let k=0;k<3900;k++) {
+      const u=x-140+rand()*(w+140),v=y+rand()*h;
+      const length=19+rand()**2*280,dy=(rand()-.5)*.9;
+      const bright=rand()<.53;
+      line(c,u,v,u+length,v+dy,bright?'#daeaf41d':'#0a182431',.2+.54*rand());
+      if(k%24===0) line(c,u,v+.7,u+length*.7,v+.7+dy*.7,bright?'#08182739':'#dfe8ed21',.45);
+    }
+    for(let k=0;k<27;k++) {
+      const a=rand()*TAU,r=65+rand()*315;
+      const cx=x+rand()*w,cy=y+rand()*h,b=a+.18+rand()*.61;
+      arc(c,cx,cy,r,r*.78,a,b,'#0b192525',.87);
+      arc(c,cx,cy+.85,r,r*.78,a,b,'#f7e8ce19',.67);
+    }
+    stroke(c,ironPath,'#111a23bc',5);
+    stroke(c,plate(-3.3),'#dae5e561',1.1);
+    for(const sx of [0,1]) for(const sy of [0,1])
+      screw(c,x+mix(16,w-16,sx),y+mix(16,h-16,sy),.28+sx*1.9+sy*.49);
+    c.restore();
+  }
+  function drawGroove(c) {
+    c.save(); c.lineJoin=c.lineCap='round';
+    // 彫り溝の奥壁と手前の面取り。判定用にも同じ一本のパスを使う。
+    c.save(); c.translate(0,-.8);
+    stroke(c,fish,'#030509aa',GROOVE+2.8);
+    c.restore();
+    c.save(); c.translate(.28,1.4);
+    stroke(c,fish,'#dfc69485',GROOVE+.2);
+    c.restore();
+    const edge=linear(c,401,319,887,694,[0,'#fff1c8'],[.15,'#cec6ad'],[.38,'#a29b87'],
+          [.53,'#e6d8ad'],[.76,'#fff0b5'],[.88,'#c6b08b'],[1,'#e3d2a3']);
+    stroke(c,fish,edge,GROOVE);
+    c.save(); c.translate(0,-.69);
+    stroke(c,fish,'#161b248c',1.6);
+    c.restore();
+    // 頭に小さなくぼみがひとつ。目に灯りが映る。
+    const x=434,y=465;
+    dot(c,x,y+.8,11.2,'#e0ca9d96');
+    dot(c,x,y,10.9,radial(c,x+3,y+5,17,[0,'#51545a'],[.49,'#292c34'],[.8,'#10111b'],[1,'#75716a']));
+    arc(c,x,y,10.8,10.8,.34,2.5,'#ffe6b0be',1);
+    dot(c,x-3.7,y-3.8,2.53,'#fff4cda8');
+    c.restore();
+  }
+  function drawStick(c,pose,lit=0) {
+    c.save(); c.translate(pose.x,pose.y); c.rotate(pose.lean);
+    const {length:h,width:w}=STICK;
+    const bamboo=rounded(-w/2,0,w,h,w*.45);
+    if(lit>0) {
+      c.save(); c.globalAlpha=lit; c.lineCap='round';
+      shadow(c,17,'#ffb23b');
+      line(c,0,1,0,h-1,'#ffce5855',25);
+      line(c,0,1,0,h-1,'#fff2a7c0',11);
+      c.restore();
+    }
+    shadow(c,3,'#07060acf',1.6,3.2);
+    paint(c,bamboo,linear(c,-w/2,0,w/2,0,[0,'#976337'],[.15,'#f6d199'],[.39,'#fff1c8'],
+      [.62,'#f1d39f'],[.89,'#c79764'],[1,'#795234']));
+    unshadow(c);
+    c.clip(bamboo);
+    const rand=generator(76352);
+    for(let i=0;i<62;i++) {
+      const x=rand()*w-w/2,y=rand()*h;
+      line(c,x,y,x+rand()*.46-.2,y+rand()*64,'#884b1745',.36);
+    }
+    oval(c,0,1.55,3.25,1.49,'#fff3cd');
+    oval(c,0,h-1.62,3.2,1.45,'#bb8757');
+    line(c,-2,1,-2,h-2,'#fffbcd89',.65);
+    c.restore();
+  }
+
+  // 銅器の赤い反射と鎚目。液面は金縁の内側に屈折光を入れる。
+  function copper(c,x,y,X,Y) {
+    return linear(c,x,y,X,Y,[0,'#673121'],[.055,'#aa5231'],[.14,'#ef9a65'],
+      [.18,'#ffd7a1'],[.23,'#cb7449'],[.36,'#934028'],[.55,'#4a201c'],
+      [.69,'#a64123'],[.79,'#d67a41'],[.86,'#ffc481'],[.94,'#a44424'],[1,'#5e271b']);
+  }
+  function brightRim(c,x,y,X,Y) {
+    return linear(c,x,y,X,Y,[0,'#9f4c2f'],[.075,'#ffd49e'],[.21,'#fff2cb'],
+      [.36,'#d78247'],[.46,'#9b3f22'],[.67,'#fabc78'],[.83,'#fff1b8'],[1,'#ba6439']);
+  }
+  // 左端に寝かせた飴剥がしのヘラ。刃先だけ薄く研ぎ、柄は朱の巻き糸で留める。
+  function drawSpatula(c,x=83,y=598,angle=.083,scale=1,lit=0) {
+    c.save(); c.translate(x,y); c.rotate(angle); c.scale(scale,scale); c.lineJoin='round';
+    const blade=new Path2D('M-36 -104 Q-36 -108 -32 -108 H32 Q36 -108 36 -104 L32 -49 C30 -27 9 -28 8 -8 L8 17 H-8 V-8 C-9 -28 -30 -27 -32 -49 Z');
+    const grip=rounded(-12,4,24,167,10);
+    if(lit>0) {
+      c.save(); c.globalAlpha=lit; shadow(c,18,'#ffcb52');
+      stroke(c,blade,'#fff2b0',6); stroke(c,grip,'#ffd15e',6);
+      c.restore();
+    }
+    shadow(c,7,'#271007de',4,5);
+    paint(c,blade,'#262832'); paint(c,grip,'#36201a'); unshadow(c);
+    paint(c,blade,steel(c,-40,-63,33,-36));
+    stroke(c,blade,'#1b2631',1.4);
+    c.save(); c.clip(blade);
+    paint(c,blade,linear(c,0,-106,0,-8,[0,'#f7f7e969'],[.41,'#b4ccdf3d'],
+      [.81,'#263e5c69'],[1,'#040b1c80']));
+    const rand=generator(567);
+    for(let i=0;i<105;i++) {
+      const x=rand()*72-36, y=rand()*90-108;
+      line(c,x,y,x-.8,y+rand()*42,i%3?'#20304726':'#fffdd735',.5);
+    }
+    c.fillStyle=linear(c,0,-108,0,-99,[0,'#ffffed'],[.24,'#d1dae0'],[1,'#456070']);
+    c.fillRect(-36,-108,72,9);
+    line(c,-36,-99,36,-99,'#fdfeffb5',1.3);
+    line(c,-35,-105,-31,-45,'#ffffffbc',1.3);
+    c.restore();
+    paint(c,grip,linear(c,-12,0,12,0,[0,'#542010'],[.18,'#b35523'],[.31,'#e9a259'],
+      [.5,'#b05c27'],[.86,'#6d2c15'],[1,'#391711']));
+    stroke(c,grip,'#451c11',1.1);
+    for(let i=0;i<26;i++) {
+      const x=rand()*21-10.5, y=19+rand()*81;
+      line(c,x,y,x+.65,y+rand()*60,i%3?'#56210e62':'#fdd2945c',.48);
+    }
+    paint(c,rounded(-12.8,0,25.6,24,3),copper(c,-13,0,13,0));
+    for(const y of [2,20,131,150]) line(c,-12,y,12,y,brightRim(c,-13,0,13,0),2);
+    for(let y=134;y<150;y+=3)
+      line(c,-12.3,y,12.3,y-1.7,linear(c,-12,0,12,0,[0,'#800f06'],[.28,'#ff7142'],[1,'#7e1005']),2.7);
+    peg(c,0,11,3.1); peg(c,0,119,3.1);
+    c.restore();
+  }
+
+  // 奥の木台。お花と蝶の隣の穴には、輪郭がつながるにつれて小さな琥珀の金魚が並ぶ。
+  const RACK = { x:730, y:81, slots:[-123,-41,41,123] };
+  function sampleStick(c) {
+    line(c,0,-1,0,-45,'#492013',5.5);
+    line(c,0,-1,0,-45,'#e9b977',4);
+    line(c,-1,-2,-1,-45,'#fff3bf',1.25);
+  }
+  function drawRack(c) {
+    c.save(); c.translate(RACK.x,RACK.y); c.lineCap=c.lineJoin='round';
+    const block=rounded(-167,-7,334,26,7);
+    shadow(c,7,'#240d09d9',2,5);
+    paint(c,block,linear(c,0,-7,0,20,[0,'#e6a652'],[.59,'#aa5526'],[1,'#562311']));
+    unshadow(c);
+    stroke(c,block,'#472012',1.6);
+    paint(c,rounded(-167,-12,334,20,7),linear(c,0,-12,0,8,[0,'#e7a461'],
+      [.68,'#ffc87e'],[1,'#ffde97']));
+    line(c,-158,8,158,8,'#fff3baae',1.5);
+    for(const s of [-1,1]) {
+      const x=s*154;
+      paint(c,rounded(x-4,-12,8,31,2),copper(c,x,19,x,-12));
+      peg(c,x,13,2.35);
+    }
+    for(const x of RACK.slots) {
+      oval(c,x,0,7.9,4.15,'#fff2bd');
+      oval(c,x,-1,7.3,3.65,'#6e3215');
+      oval(c,x,-.3,5.8,2.8,'#270e0b');
+    }
+    c.save(); c.translate(RACK.slots[0],0); c.rotate(-.11);
+    sampleStick(c); c.translate(0,-45);
+    const petal=new Path2D('M0 2 C-5 -2 -17 -17 -8 -24 Q-4 -27 0 -22 Q6 -28 10 -21 C14 -14 6 -3 0 2Z');
+    for(let i=0;i<5;i++) {
+      c.rotate(TAU/5);
+      paint(c,petal,linear(c,0,-25,0,0,[0,'#ac1c09'],[.24,'#ff5c23'],[.59,'#f7370c'],[1,'#8c1007']));
+      stroke(c,petal,'#fda32e',1.35);
+      stroke(c,new Path2D('M-7 -21 Q-10 -18 -6 -12'),'#fffbea',1.8);
+      line(c,1,-6,5,-17,'#ffbe42ad',1.2);
+    }
+    dot(c,0,0,7,radial(c,-2,-2,10,...AMBER));
+    dot(c,-2,-2,1.6,'#fffef1');
+    c.restore();
+    c.save(); c.translate(RACK.slots[1],0); c.rotate(.07);
+    sampleStick(c); c.translate(0,-44);
+    for(const s of [-1,1]) {
+      c.save(); c.scale(s,1);
+      const wing=new Path2D('M2 -3 C10 -21 33 -32 30 -13 Q29 -1 17 1 C33 10 20 27 10 17 Q4 13 2 5Z');
+      paint(c,wing,radial(c,17,-9,28,...AMBER));
+      stroke(c,wing,'#ffb837',1.8);
+      stroke(c,new Path2D('M6 -3 Q15 -14 26 -18 M5 4 Q17 9 15 16'),'#aa3606',1.6);
+      stroke(c,new Path2D('M16 -18 Q29 -26 27 -15 M19 6 Q23 9 20 13'),'#ffffe8',1.7);
+      stroke(c,new Path2D('M1 -9 Q1 -18 9 -22'),'#ffce47',1.65);
+      dot(c,10,-22,1.8,'#fff49a');
+      c.restore();
+    }
+    oval(c,0,0,4.4,14,linear(c,-4,0,4,0,[0,'#702204'],[.39,'#fc8a12'],[1,'#9e3106']));
+    line(c,-1.5,-8,-1.5,5,'#fff6ca',1.25);
+    c.restore(); c.restore();
+  }
+  function makeDisplayFish() {
+    const c=buffer(184,166);
+    c.scale(2,2); c.translate(46,79);
+    c.lineJoin=c.lineCap='round';
+    sampleStick(c); c.translate(-67,-95); c.scale(.102,.102);
+    paint(c,fish,radial(c,538,445,517,...AMBER));
+    stroke(c,fish,'#913004',38);
+    stroke(c,fish,linear(c,343,310,957,730,[0,'#fff3a0'],[.35,'#ffbb2b'],
+      [.6,'#ff6112'],[1,'#ffe362']),23);
+    stroke(c,new Path2D('M528 355 Q695 493 548 651 M773 483 Q849 440 915 396 M795 511 L982 511 M772 537 Q860 577 932 625'),
+      '#bf3d08',15);
+    stroke(c,new Path2D('M401 436 Q446 373 525 361 M575 337 L603 326 M808 451 L894 402 M625 568 Q645 547 641 490'),
+      '#fffefa',17);
+    dot(c,434,465,31,'#4a1005'); dot(c,425,456,10,'#fffde8');
+    return c.canvas;
+  }
+  const miniature=makeDisplayFish();
+  let placedAt=null;
+  function displayFish(c,clarity,t) {
+    if(placedAt===null) {
+      if(clarity<.68) return;
+      placedAt=t;
+    }
+    const u=clamp((t-placedAt)/.69), lift=1-smooth(.08,.81,u);
+    c.save(); c.globalAlpha=smooth(0,.42,u);
+    c.translate(RACK.x+RACK.slots[2],RACK.y-11*lift);
+    c.rotate(-.05-.093*lift+.022*Math.sin(u*Math.PI*4)*(1-u));
+    c.drawImage(miniature,-46,-79,92,83);
+    c.restore();
+  }
+  function hammer(c,w,h,n,seed,size) {
+    const rand=generator(seed);
+    c.save();
+    for(let i=0;i<n;i++) {
+      const x=w*(rand()*2-1),y=h*(rand()*2-1),r=size*(.38+.62*rand());
+      oval(c,x,y,r,r*.71,'#350e0d1c');
+      arc(c,x,y,r,r*.71,.37,2.41,'#ffdeac31',r*.29);
+    }
+    c.restore();
+  }
+  function hammeredSheet(w,h,n,seed,r) {
+    const sheet=buffer(w*4,h*4);
+    sheet.scale(2,2); sheet.translate(w,h);
+    hammer(sheet,w,h,n,seed,r);
+    return sheet.canvas;
+  }
+  function syrup(c,x,y,rx,ry) {
+    c.save(); c.translate(x,y); c.scale(rx,ry);
+    dot(c,0,0,1,radial(c,-.16,.12,1.19,...AMBER));
+    c.clip();
+    dot(c,0,0,1,radial(c,0,.12,1.15,[0,'#ffd85000'],[.64,'#ff9b0800'],
+        [.81,'#ffcc2e86'],[.86,'#ff960165'],[.95,'#651303b3'],[1,'#370b09']));
+    glow(c,.07,.62,.88,.39,'#ffe33a9c',-.23);
+    glow(c,.39,-.61,.54,.25,'#ffc2218e',.39);
+    glow(c,-.4,.12,.42,.58,'#ffe64656',.57);
+    c.lineCap='round';
+    arc(c,0,0,.96,.955,-.44,2.68,'#ffdb49cd',.031);
+    arc(c,0,0,.86,.87,.18,1.47,'#fff494bb',.02);
+    arc(c,.01,-.02,.89,.87,3.22,4.43,'#ffc04de6',.041);
+    arc(c,.02,.016,.78,.74,3.51,4.18,'#ffe9606e',.027);
+    arc(c,0,0,.935,.93,2.84,3.23,'#fff8b0',.031);
+    arc(c,0,.04,.93,.86,.4,1.3,'#fff6c175',.029);
+    c.restore();
+  }
+  function syrupLight(c,x,y,rx,ry,t,phase) {
+    if(rx<.8||ry<.8) return;
+    c.save(); c.translate(x,y); c.scale(rx,ry); c.lineCap='round';
+    c.beginPath(); c.arc(0,0,.99,0,TAU); c.clip();
+    for(let i=0;i<lamps.length;i++) {
+      const f=lamps[i], a=[3.53,5.11,.87][i]+(f.X-f.x)*.002+phase;
+      const r=.765+.035*Math.sin(t*.96+i*3);
+      const px=r*Math.cos(a),py=r*Math.sin(a);
+      c.globalAlpha=f.power;
+      glow(c,px,py,.29,.2,'#ffdc4f94');
+      arc(c,0,0,r,r,a-.17,a+.08,'#fff1a1a6',.105);
+      arc(c,0,0,r,r,a-.14,a+.058,'#fffccf',.043);
+      arc(c,0,0,r-.12,r-.12,a-.13,a+.06,'#fffac277',.016);
+      dot(c,r*Math.cos(a+.18),r*Math.sin(a+.18),.034,'#fffdd9');
+    }
+    c.globalAlpha=.48;
+    arc(c,.02,.035,.5+.021*Math.cos(t),.48,4.67,5.58,'#fff290',.012);
+    c.restore();
+  }
+  // 右奥の小銅鍋。保温中の液面と注ぎ出すひしゃくの液面は別々に扱う。
+  function drawPot(c) {
+    const R=POT.diameter/2;
+    c.save(); c.translate(POT.x,POT.y);
+    glow(c,3,21,155,128,'#160906ec');
+    glow(c,-2,30,128,95,'#08040af7');
+    c.lineJoin=c.lineCap='round';
+    const potSide=new Path2D('M-89 0 C-89 52 -67 94 0 94 C67 94 89 52 89 0 Z');
+    shadow(c,11,'#0b070be0',2,6);
+    paint(c,potSide,copper(c,-89,0,89,0)); unshadow(c);
+    c.save(); c.clip(potSide);
+    hammer(c,90,96,1320,292,3.55);
+    paint(c,potSide,linear(c,0,58,0,95,[0,'#3e0b0080'],[.67,'#ae330000'],[1,'#230a0bd6']));
+    arc(c,0,20,84,71,.39,2.95,'#f4ab6277',1.3);
+    c.restore();
+    for(const s of [-1,1]) {
+      c.save(); c.scale(s,1);
+      const ear=new Path2D('M79 -20 Q107 -25 107 0 Q107 24 79 20');
+      stroke(c,ear,'#30161a',10);
+      stroke(c,ear,copper(c,78,0,113,3),7);
+      stroke(c,ear,'#ffe2a57d',1.2);
+      c.restore();
+    }
+    oval(c,0,2,R,76,'#581d0e');
+    oval(c,0,0,R,76,brightRim(c,-87,-19,87,29));
+    oval(c,0,0,R-2,74,copper(c,-79,0,87,-9));
+    oval(c,0,-.7,R-4,72,brightRim(c,89,0,-81,12));
+    oval(c,0,0,R-6,70,linear(c,0,-69,0,68,[0,'#51211a'],[.33,'#c5602e'],[.91,'#8f391e'],[1,'#e68540']));
+    c.save();
+    c.beginPath(); c.ellipse(0,0,83,69,0,0,TAU); c.clip();
+    hammer(c,83,71,1090,11,3);
+    arc(c,0,0,80,66,3.59,5.9,'#ffad63b0',1.7);
+    oval(c,0,8,80,65,'#662110');
+    syrup(c,0,8,78.5,63);
+    c.restore();
+    arc(c,0,-1,89,75,3.14,4.29,'#fff4c1',1.54);
+    arc(c,0,0,88,74,.33,.84,'#fffcd2',1.85);
+    arc(c,0,.2,89,75,1.51,2.62,'#ffcf8a',1.66);
+    c.restore();
+  }
+  function buildStall() {
+    drawNight(base);
+    drawHinoki(base);
+    drawIron(base);
+    drawGroove(base);
+    drawRack(base);
+    drawPot(base);
+  }
+  // 注いでいる間は道具の細かい木目や刃の研ぎ跡を描き直さない。
+  function restingTool(x,y,w,h,paintTool) {
+    const sheet=buffer(Math.ceil(w*pixelRatio),Math.ceil(h*pixelRatio));
+    sheet.scale(sheet.canvas.width/w,sheet.canvas.height/h);
+    sheet.translate(-x,-y);
+    paintTool(sheet);
+    return c=>c.drawImage(sheet.canvas,x,y,w,h);
+  }
+  const restingSpatula=restingTool(19,462,146,346,drawSpatula);
+  const restingStick=restingTool(494,924,384,58,c=>drawStick(c,TRAY));
+
+  const RIM=CUP.mouth/2, TIP=RIM+CUP.beak;
+  function lipPath(r,tip,baseAngle) {
+    const path=new Path2D();
+    path.arc(0,0,r,Math.PI+baseAngle,3*Math.PI-baseAngle);
+    path.bezierCurveTo(-r-6,12,-tip+1,6,-tip,1.3);
+    path.quadraticCurveTo(-tip-1,0,-tip,-1.3);
+    path.bezierCurveTo(-tip+1,-6,-r-6,-12,-r*Math.cos(baseAngle),-r*Math.sin(baseAngle));
+    path.closePath();
+    return path;
+  }
+  const lip=lipPath(RIM,TIP,.38), innerLip=lipPath(RIM-4,TIP-3,.335);
+  function makeHandle() {
+    const g=buffer(520,88);
+    g.scale(2,2); g.translate(14,22);
+    const L=CUP.handle;
+    const wood=rounded(15,-10,L-15,20,8);
+    paint(g,wood,linear(g,0,-10,0,10,[0,'#482015'],[.07,'#9e5124'],[.2,'#e4a25d'],
+      [.29,'#f4c584'],[.5,'#c78446'],[.75,'#9a5029'],[.94,'#663019'],[1,'#411e16']));
+    g.save(); g.clip(wood);
+    const rand=generator(220);
+    for(let i=0;i<136;i++) {
+      const x=18+rand()*215,y=rand()*20-10;
+      line(g,x,y,x+8+rand()*71,y+rand()*.85-.425,i%3?'#57230e46':'#fff1bd53',rand()*.55+.1);
+    }
+    g.restore();
+    stroke(g,wood,'#512113cb',.8);
+    const collar=rounded(-10,-11.5,52,23,4);
+    paint(g,collar,copper(g,0,-12,0,12)); stroke(g,collar,'#763518',.86);
+    for(const x of [4,33,40,L-31,L-12]) {
+      const r=x>42?10.6:12.1;
+      paint(g,rounded(x,-r,2.7,r*2,1.1),brightRim(g,0,-r,0,r));
+      line(g,x+2.7,-r+1,x+2.7,r-1,'#632c1c',.85);
+    }
+    peg(g,16,-.2,3.1);
+    // 柄尻の朱の巻き糸
+    for(let i=0;i<6;i++) {
+      const x=L-27+2.56*i;
+      line(g,x,-10.2,x-1.8,10.2,linear(g,0,-10,0,10,[0,'#701411'],[.27,'#ed5635'],
+           [.67,'#af2218'],[1,'#4a1011']),2.68);
+      line(g,x+1.15,-10.2,x-.6,10.2,'#621813',.49);
+    }
+    return g.canvas;
+  }
+  const handle=makeHandle();
+  const wallMarks=hammeredSheet(86,55,194,512,2.45);
+  const bowlMarks=hammeredSheet(54,54,226,519,2);
+  function ladlePose(x,y,tilt) {
+    // 注ぎ口を支点に、傾きと器の深さを投影する。
+    const az=mix(.84,.55,tilt), a=Math.cos(az),b=Math.sin(az);
+    const pitch=tilt*1.04,d=Math.cos(pitch),s=Math.sin(pitch);
+    const v=.87,h=Math.sqrt(1-v*v);
+    const ax=a*d,ay=-b*v*d-h*s,bx=b,by=a*v;
+    const kx=a*s,ky=-b*v*s+h*d;
+    const det=ax*by-ay*bx;
+    const dx=(kx*by-ky*bx)/det,dy=(ky*ax-kx*ay)/det;
+    // 盤の奥では柄を横に寝かせ、器の中が見えるようにする。
+    const turn=tilt*(.93*(1-smooth(65,240,y))-.28*smooth(1030,1215,x)*smooth(134,295,y));
+    return {x,y,tilt,ax,ay,bx,by,dx,dy,turn};
+  }
+  function cupSpace(c,p) {
+    c.translate(p.x,p.y); c.rotate(p.turn);
+    c.transform(p.ax,p.ay,p.bx,p.by,0,0); c.translate(TIP,0);
+  }
+  // 満杯の時は口元のすぐ手前に。柄を起こして金魚の背と目を空ける。
+  const [mouthX,mouthY]=fishCurve[0];
+  const ready=ladlePose(mouthX-16,mouthY-43,0);
+  ready.turn=-.55;
+  const gripZone=new Path2D(lip);
+  gripZone.rect(RIM-5,-16,CUP.handle+4,32);
+  function onReadyLadle(x,y) {
+    air.save(); cupSpace(air,ready);
+    const px=x*air.canvas.width/W, py=y*air.canvas.height/H;
+    air.lineWidth=18; air.lineJoin='round';
+    const hit=air.isPointInPath(gripZone,px,py) || air.isPointInStroke(gripZone,px,py);
+    air.restore();
+    return hit;
+  }
+  function drawInvitation(c,t) {
+    const cycle=(t/2.7)%1, pulse=.5+.5*Math.cos(TAU*(cycle-.13));
+    c.save(); cupSpace(c,ready);
+    c.globalAlpha=.42+.53*pulse;
+    stroke(c,lip,'#ffb2318c',4+4*pulse);
+    stroke(c,lip,'#ffe69a',2+2*pulse);
+    c.restore();
+
+    // 注ぎ口の先に蜜の粒を留め、口元から彫り溝に沿って反射を走らせる。
+    c.save();
+    const r=4+2.2*pulse;
+    line(c,ready.x,ready.y,ready.x,ready.y+r,'#ffa819',r*.86);
+    oval(c,ready.x,ready.y+r,r,r*1.23,radial(c,ready.x-2,ready.y+r,r*1.42,...AMBER));
+    arc(c,ready.x,ready.y+r,r*.72,r*.89,3.27,4.64,'#fffefa',1.35);
+    const pass=smooth(.12,.86,cycle);
+    const light=radial(c,mouthX+52*pass,mouthY-80*pass,24,
+      [0,'#fffde0'],[.43,'#ffed91ec'],[1,'#ffb32300']);
+    c.globalAlpha=Math.sin(Math.PI*pass);
+    stroke(c,fish,light,GROOVE+2.4);
+    c.restore();
+  }
+  function ladleShadow(c,p) {
+    c.save();
+    c.translate(10,33+28*p.tilt);
+    cupSpace(c,p);
+    glow(c,p.dx*26,p.dy*26,106,93,'#05040bd9');
+    glow(c,129,0,197,32,'#07050c76');
+    glow(c,239,0,106,25,'#07050c63');
+    c.restore();
+  }
+  function bowlWall(c,p) {
+    c.save();
+    c.rotate(Math.atan2(p.dy,p.dx));
+    const depth=39*Math.hypot(p.dx,p.dy);
+    const side=new Path2D();
+    side.moveTo(-2,-54);
+    side.bezierCurveTo(depth+24,-54,depth+40,-36,depth+40,0);
+    side.bezierCurveTo(depth+40,36,depth+24,54,-2,54);
+    side.closePath();
+    paint(c,side,copper(c,0,-54,0,54));
+    c.clip(side);
+    paint(c,side,linear(c,38,0,depth+42,0,[0,'#320c0c78'],[.57,'#fd99562e'],[1,'#2a0909bd']));
+    c.drawImage(wallMarks,-86,-55,172,110);
+    arc(c,depth,0,38,42,-1.25,1.22,'#ffab7275',1.35);
+    c.restore();
+  }
+  function drawLadle(c,p,fill,t,wet) {
+    c.save(); cupSpace(c,p);
+    c.lineCap=c.lineJoin='round';
+    c.drawImage(handle,RIM-14,-22,260,44);
+    bowlWall(c,p);
+    c.save(); c.translate(p.dx*5,p.dy*5);
+    paint(c,lip,copper(c,-12,-53,0,50));
+    stroke(c,lip,'#512012',1.65); c.restore();
+    paint(c,lip,brightRim(c,-64,-16,46,37));
+    stroke(c,lip,'#703522',1.05);
+    c.save(); c.clip(innerLip);
+    paint(c,innerLip,radial(c,6-28*p.tilt,6,69,[0,'#632516'],[.39,'#89321b'],
+        [.6,'#b04b23'],[.75,'#7b2615'],[.85,'#522116'],[1,'#dc8340']));
+    c.drawImage(bowlMarks,-54,-54,108,108);
+    paint(c,innerLip,linear(c,0,-53,0,54,[0,'#330f0c96'],[.32,'#ffbb7c21'],
+          [.62,'#fe9d5204'],[.87,'#ff9d5e63'],[1,'#fff4bb55']));
+    arc(c,0,0,47,47,.08,2.65,'#ffbe686e',1.35);
+    const rr=(RIM-6)*Math.sqrt(clamp(fill)), center=-(RIM-6-rr)*p.tilt;
+    if(wet>0) {
+      const funnel=new Path2D('M-90 -2 Q-67 -6 -47 -16 L-25 0 L-47 16 Q-64 6 -90 2 Z');
+      c.save(); c.scale(1,wet);
+      paint(c,funnel,linear(c,0,-13,0,12,[0,'#7c2202'],[.28,'#ff9407'],[.47,'#ffeb6e'],
+        [.58,'#ffb200'],[.83,'#ea6c02'],[1,'#842407']));
+      line(c,-85,-1.5,-44,-6,'#fff4abcc',1.63);
+      c.restore();
+    }
+    if(rr>.01) {
+      syrup(c,center,0,rr,rr);
+      syrupLight(c,center,0,rr,rr,t,-.43+p.tilt*.32);
+    }
+    c.restore();
+    stroke(c,innerLip,'#682712bd',1.1);
+    arc(c,0,0,53.4,53.4,3.67,4.96,'#fff5cb',1.8);
+    arc(c,0,0,54,54,.08,.76,'#fff7bb',1.2);
+    arc(c,0,0,52.8,52.8,1.77,2.58,'#b3582e',1.2);
+    line(c,-86,-2.9,-59,-13,'#fff4bf',1.2);
+    if(wet>0) {
+      line(c,-90,0,-79,0,'#ffae0b',Math.max(1.8,wet*5));
+      line(c,-90,-.64,-83,-1.69,'#fffeb0',1.05);
+    }
+    c.restore();
+  }
+
+  // 一杯の残量は 1 → .60 → .18 → 0。液面の面積、線幅、粘りを同じ時計で駆動。
+  function remaining(t) {
+    t=clamp(t,0,POUR.duration);
+    if(t<POUR.rich) return mix(1,.60,t/POUR.rich);
+    if(t<POUR.thread) return mix(.60,.18,(t-POUR.rich)/(POUR.thread-POUR.rich));
+    return .18*(POUR.duration-t)/(POUR.duration-POUR.thread);
+  }
+  function viscosity(t) { return smooth(POUR.rich,POUR.rich+1.7,t); }
+  function thinning(t) { return smooth(POUR.thread,13.67,t); }
+  function threadWidth(v,t) {
+    const u=v/POUR.normalSpeed, sticky=viscosity(t);
+    const full=RIBBON.full-2.9*smooth(.16,1.18,u)-1.25*sticky;
+    const hair=mix(6.6,RIBBON.fine,sticky);
+    const w=mix(full,hair,smooth(1.05,3.78-.46*sticky,u));
+    return mix(w,RIBBON.last,thinning(t));
+  }
+
+  // 軌跡・滞留点・気泡は最後まで保存。初期枠 4,096 を超えても Array は伸長する。
+  const segments=new Array(4096), pools=[], bubbles=[], steam=[], mist=[];
+  let segmentCount=0, pool=null, neck=null;
+  const APPROACH=.19, FALL=.105, CUT=13.575, LAST_LINE=CUT+.1;
+  const endDrops=[
+    {start:13.565, release:13.727, hit:13.856, diameter:12.6, dx:-6.4, dy:5.7},
+    {start:13.733, release:13.876, hit:14.000, diameter:9.4, dx:5.3, dy:7.8}
+  ];
+  const STEP=1/240;
+  const hand={x:0,y:0,vx:0,vy:0};
+  const foot={x:0,y:0,speed:0,width:RIBBON.full};
+  const touches=[];
+  let firstTouch=null, finger=null, startTime=null, simulated=0, stepIndex=0, inputIndex=0;
+  let gripX=0,gripY=0;
+  let nextMist=0, nextVapor=0, lastCross=-1, nextChime=2.62;
+  let bubbleTravel=0, nextBubble=38;
+  const now=()=>performance.now()*.001;
+  function localPoint(e) {
+    const b=stage.getBoundingClientRect();
+    return {x:(e.clientX-b.left)*W/b.width, y:(e.clientY-b.top)*H/b.height};
+  }
+  function boardPoint(e,pickup=false) {
+    const edge=Math.ceil(DOME.radius)+1, {x,y}=localPoint(e);
+    // 最初に器や柄を持った時だけ、口元に第一滴を落とし、指の移動量で運ぶ。
+    if(pickup && onReadyLadle(x,y)) {
+      gripX=mouthX-x; gripY=mouthY-y;
+    }
+    // 柄尻を持っても指が画面の上端に着くまでに、鉄板の奥まで届くようにする。
+    const top=IRON.y+edge;
+    const aimY=gripY>top && y+gripY<mouthY ? mix(top,mouthY,y/(mouthY-gripY)) : y+gripY;
+    return {
+      x:clamp(x+gripX,IRON.x+edge,IRON.x+IRON.w-edge),
+      y:clamp(aimY,top,IRON.y+IRON.h-edge)
+    };
+  }
+  function sampleContact(e,rejoin=false) {
+    if(simulated>=POUR.duration) return;
+    const p=boardPoint(e), prev=touches[touches.length-1];
+    const n=now();
+    let stamp=e.timeStamp*.001;
+    if(!Number.isFinite(stamp)||Math.abs(stamp-n)>1) stamp=n;
+    const t=Math.max(prev?prev.t:0,stamp-startTime);
+    if(prev) {
+      if(prev.x===p.x && prev.y===p.y && !rejoin) return;
+      if(rejoin||t-prev.t>.048) {
+        touches.push({x:prev.x,y:prev.y,t:Math.max(prev.t,t-.008)});
+      }
+    }
+    touches.push({x:p.x,y:p.y,t});
+  }
+  function readContact(t) {
+    while(inputIndex+1<touches.length && touches[inputIndex+1].t<=t) inputIndex++;
+    const a=touches[inputIndex],b=touches[inputIndex+1];
+    if(!b) return a;
+    const u=clamp((t-a.t)/Math.max(.00001,b.t-a.t));
+    return {x:mix(a.x,b.x,u), y:mix(a.y,b.y,u)};
+  }
+  function grab(e,id) {
+    if(finger!==null) return;
+    if(phase!=='draw') {
+      if(takeTool(localPoint(e),now())) {
+        finger=id;
+        sound.resume();
+      }
+      return;
+    }
+    if(startTime!==null && now()-startTime>=POUR.duration+APPROACH) return;
+    finger=id;
+    gripX=gripY=0;
+    if(startTime===null) {
+      startTime=now();
+      firstTouch=boardPoint(e,true);
+      hand.x=foot.x=firstTouch.x; hand.y=foot.y=firstTouch.y;
+      touches.push({...firstTouch,t:0});
+      sound.start();
+    } else {
+      sampleContact(e,true);
+      sound.resume();
+    }
+  }
+  function moveFinger(e) {
+    if(phase==='draw') sampleContact(e);
+    else if(gesture) moveTool(localPoint(e),now());
+  }
+  function release(e,id) {
+    if(id!==finger) return;
+    if(e) moveFinger(e);
+    // 指を離しても注ぎの時計と位置は変えない。
+    finger=null;
+    if(gesture) {
+      if(e) letGo(now());
+      gesture=null;
+    }
+  }
+  function pointerInput() {
+    const block=e=>e.preventDefault();
+    document.addEventListener('contextmenu',block);
+    document.addEventListener('gesturestart',block,{passive:false});
+    if(window.PointerEvent) {
+      window.addEventListener('pointerdown',e=>{
+        if(e.button!==0||finger!==null) return;
+        e.preventDefault(); grab(e,e.pointerId);
+        if(finger===e.pointerId) {
+          try { stage.setPointerCapture(e.pointerId); } catch(_) {}
+        }
+      },{passive:false});
+      window.addEventListener('pointermove',e=>{
+        if(finger!==e.pointerId) return;
+        e.preventDefault();
+        const batch=(e.getCoalescedEvents && e.getCoalescedEvents()) || [];
+        if(phase==='draw') for(const part of batch) sampleContact(part);
+        moveFinger(e);
+      },{passive:false});
+      window.addEventListener('pointerup',e=>release(e,e.pointerId));
+      for(const name of /** @type {const} */ (['pointercancel','lostpointercapture']))
+        window.addEventListener(name,e=>release(null,e.pointerId));
+    } else {
+      // 旧い WebKit でもタップとドラッグの挙動は同じ。
+      for(const kind of /** @type {const} */ (['touchstart','touchmove','touchend','touchcancel'])) {
+        window.addEventListener(kind,e=>{
+          e.preventDefault();
+          for(let i=0;i<e.changedTouches.length;i++) {
+            const contact=e.changedTouches[i];
+            if(kind==='touchstart') grab(contact,contact.identifier);
+            else if(contact.identifier===finger) {
+              if(kind==='touchmove') moveFinger(contact);
+              else release(kind==='touchend'?contact:null,contact.identifier);
+            }
+          }
+        },{passive:false});
+      }
+      window.addEventListener('mousedown',e=>{if(e.button===0) grab(e,'mouse');});
+      window.addEventListener('mousemove',e=>{if(finger==='mouse') moveFinger(e);});
+      window.addEventListener('mouseup',e=>release(e,'mouse'));
+    }
+    window.addEventListener('blur',()=>{finger=null; gesture=null;});
+  }
+
+  function captureBubbles(x,y,r,count,t,layer,outer=false) {
+    const n=Math.min(count,MAX_BUBBLES-bubbles.length);
+    for(let k=0;k<n;k++) {
+      const size=Math.min(r*.2,.66+1.32*sq(dropsRandom()));
+      let px,py;
+      for(let attempt=0;attempt<7;attempt++) {
+        const a=TAU*dropsRandom();
+        const d=r*(outer?mix(.58,.84,dropsRandom()):.76*Math.sqrt(dropsRandom()));
+        px=x+Math.cos(a)*d; py=y+Math.sin(a)*d;
+        if(!bubbles.some(b=>sq(b.x-px)+sq(b.y-py)<sq(size+b.r+.45))) break;
+      }
+      bubbles.push({x:px,y:py,r:size,t,layer});
+    }
+    return n;
+  }
+  function onHotIron(x,y,r,t) {
+    if(t>=nextVapor && steam.length<MAX_STEAM-POT_WISPS) {
+      const a=vaporRandom()*TAU;
+      steam.push({x:x+Math.cos(a)*r*.55,y:y+Math.sin(a)*r*.55,t,
+        duration:.54+vaporRandom()*.77,drift:vaporRandom()*19-9,
+        rise:25+vaporRandom()*36,angle:a,size:2.8+vaporRandom()*3.7});
+      nextVapor=t+(.033+vaporRandom()*.035)*(1+.6*thinning(t));
+    }
+    if(t>=nextMist) {
+      mist.push({x,y,t,r:15+r*1.32,duration:1.65+vaporRandom()*.83});
+      nextMist=t+(r>12 ? .17 : .084);
+    }
+  }
+
+  // 速度の落ちた着地点へ流量を集中。飴だまりの半径とドームの厚みを別々に記録する。
+  function accumulate(x,y,t,dt,speed,lineR) {
+    if(pool && (speed>92 || Math.hypot(x-pool.x,y-pool.y)>Math.max(3,pool.r*.38))) {
+      if(pool.r>pool.seed+1.5) neck={x:pool.x,y:pool.y,r:pool.r,peak:pool.peak,path:0};
+      pool=null;
+    }
+    if(!pool && speed<62 && t<CUT) {
+      neck=null;
+      pool={x,y,t,first:segmentCount,r:lineR,seed:lineR,mass:0,peak:0,target:3+Math.floor(dropsRandom()*6),
+            bubbles:0,swelled:false};
+      pools.push(pool);
+    }
+    if(pool) {
+      const focus=sq(1-smooth(5,90,speed));
+      pool.mass+=dt*focus*(1-.73*thinning(t));
+      // 表面張力で頂点が先にせり上がり、遅れて裾が広がる。最大直径100、厚み30。
+      pool.r=Math.sqrt(mix(sq(pool.seed),sq(DOME.radius),1-Math.exp(-2.45*pool.mass)));
+      pool.peak=mix(pool.seed*.91,DOME.height,Math.pow(1-Math.exp(-3.85*pool.mass),.68));
+      // 半径が半分に達したら最初の3個。外周へ順次加え、既存の気泡は動かさない。
+      const size=pool.r/DOME.radius;
+      if(size>=.5 && !pool.swelled) {
+        pool.swelled=true;
+        if(bubbles.length+3<=MAX_BUBBLES)
+          pool.bubbles=captureBubbles(pool.x,pool.y,pool.r,3,t,material.levelAt(pool.x,pool.y)||1);
+        sound.swell(t,pool.r);
+      }
+      if(pool.bubbles>0 && pool.bubbles<pool.target && bubbles.length<MAX_BUBBLES) {
+        const count=3+Math.floor((pool.target-3)*smooth(.5,.875,size));
+        if(pool.bubbles<count) pool.bubbles+=captureBubbles(pool.x,pool.y,pool.r,
+          count-pool.bubbles,t,material.levelAt(pool.x,pool.y)||1,true);
+      }
+    }
+    let thickness=lineR*.91;
+    if(neck) {
+      neck.path+=Math.hypot(x-neck.x,y-neck.y);
+      neck.x=x; neck.y=y;
+      // 折り返した距離をたどって太い肩、引き絞られた首、通常の帯の順に戻す。
+      // 出ていく側に稜を残し、往路と重なっても中央の丸みが埋もれないようにする。
+      const u=neck.path/(neck.r+6);
+      const shoulder=1-smooth(.24,1.62,u);
+      const waist=smooth(1.07,1.75,u)*(1-smooth(1.75,2.55,u));
+      const ridge=smooth(.43,.98,u)*(1-smooth(1.13,2.34,u));
+      lineR+=Math.max(0,.71*neck.r-lineR)*shoulder;
+      lineR*=1-(.29+.06*viscosity(t))*waist;
+      thickness+=Math.max(0,neck.peak*.84-thickness)*shoulder;
+      thickness+=Math.min(4.2,neck.peak*.18)*ridge;
+      if(u>=2.55) neck=null;
+    }
+    return {r:lineR,h:thickness};
+  }
+
+  let lastLine=null;
+  function land(x,y,t,dt,speed,diameter,bead=false) {
+    const prev=bead?null:lastLine;
+    const {r,h}=bead ? {r:diameter*.5,h:diameter*.5*.91}
+                     : accumulate(x,y,t,dt,speed,diameter*.5);
+    const piece={x,y,width:r*2,thickness:h,t,layer:1,bead};
+    const over=material.lay(x,y,r,h,t,prev,bead);
+    piece.layer=over;
+    piece.base=material.supportAt(x,y);
+    if(!bead && pool && pool.first===segmentCount) pool.base=piece.base;
+    if(!bead && pool && pool.r>r+.015) {
+      piece.dome={x:pool.x,y:pool.y,width:pool.r*2,thickness:pool.peak};
+      piece.layer=Math.max(over,material.lay(pool.x,pool.y,pool.r,pool.peak,t,null));
+    }
+    if(piece.layer>1 && t-lastCross>.24 && (!prev||prev.layer<piece.layer)) {
+      captureBubbles(x,y,r,1+Math.floor(dropsRandom()*2),t,piece.layer);
+      lastCross=t;
+    }
+    // 絞った帯の中にも疎らに気泡を封じる。滞留中や同一点で数を増やさない。
+    if(prev && !pool && bubbles.length<MAX_BUBBLES-12) {
+      bubbleTravel+=Math.hypot(x-prev.x,y-prev.y);
+      if(bubbleTravel>=nextBubble && r>3.8) {
+        captureBubbles(x,y,r,dropsRandom()<.35?2:1,t,piece.layer);
+        bubbleTravel=0; nextBubble=48+58*dropsRandom();
+      }
+    }
+    if(!bead) lastLine=piece;
+    segments[segmentCount++]=piece;
+    onHotIron(x,y,piece.dome?pool.r:r,t);
+  }
+
+  function moveStream(t,dt) {
+    // 最初のひと撫でも失わないよう、柄を寄せる間に届いた入力から順に読む。
+    const lead=FALL-.026;
+    const readTime=Math.max(0,t-lead)+(APPROACH+lead-.012)*smooth(lead,.59,t);
+    const aim=readContact(readTime);
+    const ax=aim.x-hand.x,ay=aim.y-hand.y;
+    const chase=Math.min(1-Math.exp(-dt/.011),dt*4900/Math.max(.01,Math.hypot(ax,ay)));
+    hand.vx=ax*chase/dt; hand.vy=ay*chase/dt;
+    hand.x+=hand.vx*dt; hand.y+=hand.vy*dt;
+    // 第一滴が空中にある間は、鉄板上の起点を動かさない。
+    if(t<FALL) return;
+    if(!lastLine) land(firstTouch.x,firstTouch.y,FALL,0,0,foot.width);
+    const dx=hand.x-foot.x,dy=hand.y-foot.y;
+    const travel=Math.hypot(dx,dy);
+    const lag=.029+.013*viscosity(t)+.013*smooth(6,63,travel);
+    const pull=Math.max(1-Math.exp(-dt/lag),1-109/Math.max(1,travel),1-53/Math.max(1,dy));
+    const prevX=foot.x,prevY=foot.y;
+    foot.x+=dx*pull; foot.y+=dy*pull;
+    const length=travel*pull;
+    foot.speed=mix(foot.speed,length/dt,1-Math.exp(-dt/.027));
+    foot.width=threadWidth(foot.speed,t);
+
+    if(t<=LAST_LINE) {
+      const landedFor=Math.min(dt,t-FALL);
+      const count=Math.max(1,Math.ceil(length/1.15));
+      // 落下中にどれだけ速く移動しても、着地点の区間を切れ目なく掃引。
+      for(let i=1;i<=count;i++) {
+        const s=i/count;
+        land(mix(prevX,foot.x,s),mix(prevY,foot.y,s),t-landedFor*(1-s),landedFor/count,foot.speed,foot.width);
+      }
+    }
+    for(const d of endDrops) {
+      if(!d.origin && t>=d.release) {
+        d.origin={x:hand.x,y:hand.y-CUP.lift};
+        d.target={x:clamp(hand.x+d.dx+clamp(hand.vx*.018,-17,17),IRON.x+10,IRON.x+IRON.w-10),
+                  y:clamp(hand.y+d.dy+clamp(hand.vy*.018,-16,16),IRON.y+10,IRON.y+IRON.h-10)};
+      }
+      if(!d.landed && t+1e-7>=d.hit) {
+        land(d.target.x,d.target.y,d.hit,dt,0,d.diameter,true);
+        d.landed=true;
+        sound.bead(d.diameter);
+      }
+    }
+  }
+  function advance(t) {
+    const end=Math.min(t,POUR.duration);
+    while((stepIndex+1)*STEP<=end+1e-8) {
+      simulated=++stepIndex*STEP;
+      moveStream(simulated,STEP);
+    }
+  }
+
+  // 飴の立体面。落下履歴のほかに、各点で最上面・その下の支持面・熱の時刻・層数を持つ。
+  // 着地した範囲だけを小さなタイル単位で描画し、冷えた後も光源の移動を反映する。
+  function makeMaterial() {
+    const S=pixelRatio>1.4?2:1.5, A=IRON, w=A.w*S,h=A.h*S;
+    const shadowY=Math.round(S*DOME.height*.625),shadowX=Math.round(shadowY*.42);
+    const pad=shadowY+2, pitch=w+2*pad, zero=pad*(pitch+1), space=pitch*(h+2*pad);
+    const canvas=sugar.canvas;
+    canvas.width=w; canvas.height=h;
+    Object.assign(canvas.style,{left:A.x/W*100+'%',top:A.y/H*100+'%',right:'auto',bottom:'auto',
+                                   width:A.w/W*100+'%',height:A.h/H*100+'%'});
+    const height=new Float32Array(space), under=new Float32Array(space);
+    const hotAt=new Float32Array(space), layers=new Uint8Array(space), cover=new Uint8Array(space);
+    const side=64, cols=Math.ceil(w/side), grid=[], tiles=[];
+    // レンズ屈折に使う彫り溝と白木の位置。赤が溝、緑が竹串。
+    let ground, loose=false;
+    function imprint() {
+      const mask=buffer(A.w,A.h,true);
+      mask.fillStyle='#000'; mask.fillRect(0,0,A.w,A.h);
+      mask.translate(-A.x,-A.y); mask.lineCap=mask.lineJoin='round';
+      stroke(mask,fish,'#f00',GROOVE);
+      if(bamboo) {
+        const {x,y,dx,dy}=bamboo;
+        mask.globalCompositeOperation='lighter';
+        line(mask,x,y,x+STICK.length*dx,y+STICK.length*dy,'#0f0',STICK.width);
+      }
+      ground=mask.getImageData(0,0,A.w,A.h).data;
+      mask.canvas.width=1;
+    }
+    imprint();
+    // 下絵を弧長で集計。溝の両側8pxまで、実際に飴が載った区間を一度だけ数える。
+    // 位置の吸着はせず、同じ場所を往復しても、待っているだけでも進まない。
+    const pending=[];
+    let guideLength=0, coveredLength=0, checked=0, clarity=0, lastLight=0;
+    function cubic(a,b,c,d,u) {
+      const v=1-u;
+      return v*v*v*a+3*v*v*u*b+3*v*u*u*c+u*u*u*d;
+    }
+    let [px,py]=fishCurve[0];
+    for(let j=1;j<fishCurve.length;j++) {
+      const [ax,ay,bx,by,cx,cy]=fishCurve[j],x0=px,y0=py;
+      const steps=Math.ceil((Math.hypot(ax-x0,ay-y0)+Math.hypot(bx-ax,by-ay)+
+                             Math.hypot(cx-bx,cy-by))/3);
+      for(let k=1;k<=steps;k++) {
+        const x=cubic(x0,ax,bx,cx,k/steps),y=cubic(y0,ay,by,cy,k/steps);
+        const dx=x-px,dy=y-py,len=Math.hypot(dx,dy);
+        if(len>0) {
+          const i=zero+Math.floor(((px+x)/2-A.x)*S)+Math.floor(((py+y)/2-A.y)*S)*pitch;
+          const normal=Math.round(-dy*4*S/len)+Math.round(dx*4*S/len)*pitch;
+          pending.push({i,normal,len}); guideLength+=len;
+        }
+        px=x; py=y;
+      }
+    }
+    const outline=pending.slice();
+    function readOutline(t) {
+      if(checked!==segmentCount) {
+        for(let k=pending.length-1;k>=0;k--) {
+          const {i,normal:d,len}=pending[k];
+          if(cover[i] || cover[i-d] || cover[i+d] || cover[i-2*d] || cover[i+2*d]) {
+            coveredLength+=len;
+            pending[k]=pending[pending.length-1]; pending.pop();
+          }
+        }
+        checked=segmentCount;
+      }
+      const part=clamp(coveredLength/guideLength);
+      const target=.4*part+.6*smooth(.02,.95,part);
+      clarity=mix(clarity,target,1-Math.exp(-Math.max(0,t-lastLight)/.24));
+      lastLight=t;
+    }
+    const at=(x,y)=>zero+Math.floor((y-A.y)*S)*pitch+Math.floor((x-A.x)*S);
+    const levelAt=(x,y)=>layers[at(x,y)];
+    const supportAt=(x,y)=>under[at(x,y)];
+    const heightAt=(x,y)=>height[at(x,y)];
+    function mark(l,t,r,b,time) {
+      const x0=Math.max(0,l)>>6,y0=Math.max(0,t)>>6;
+      const x1=Math.min(w-1,r)>>6,y1=Math.min(h-1,b)>>6;
+      for(let v=y0;v<=y1;v++) for(let u=x0;u<=x1;u++) {
+        const id=u+cols*v;
+        let tile=grid[id];
+        if(!tile) {
+          const x=u*side,y=v*side;
+          tile={x,y,im:sugar.createImageData(side,side),idx:new Uint16Array(side*side),
+                slopes:new Float32Array(2*side*side),
+                n:0,dirty:true,next:0,delay:(id*13%37)/37};
+          grid[id]=tile; tiles.push(tile);
+        }
+        tile.dirty=true; tile.last=time;
+      }
+    }
+    function lay(x,y,r,thick,t,prev,bead=false) {
+      const vx=prev?prev.x-x:0,vy=prev?prev.y-y:0;
+      const len2=vx*vx+vy*vy, inv=len2>.02?1/len2:0;
+      const dr=prev?prev.width*.5-r:0,dh=prev?prev.thickness-thick:0;
+      const extent=Math.max(r,r+dr);
+      let toWood=0,along=0,wickLength=0;
+      if(bamboo) {
+        toWood=(x-bamboo.x)*bamboo.dy-(y-bamboo.y)*bamboo.dx;
+        along=(x-bamboo.x)*bamboo.dx+(y-bamboo.y)*bamboo.dy;
+        const gap=Math.hypot(toWood,along-clamp(along,0,STICK.length))-extent-STICK.width*.5;
+        wickLength=Math.min(10,5+.34*extent)*(1-smooth(-2,1,gap));
+      }
+      const maxWrap=Math.min(y-A.y,A.y+A.h-y)-.6;
+      const border=extent+wickLength+.6, limit=border*border;
+      const l=Math.max(0,Math.floor((x+Math.min(0,vx)-border-A.x)*S));
+      const top=Math.max(0,Math.floor((y+Math.min(0,vy)-border-A.y)*S));
+      const right=Math.min(w-1,Math.ceil((x+Math.max(0,vx)+border-A.x)*S));
+      const bottom=Math.min(h-1,Math.ceil((y+Math.max(0,vy)+border-A.y)*S));
+      let level=1;
+      for(let j=top;j<=bottom;j++) {
+        const v=A.y+(j+.5)/S-y;
+        let i=zero+j*pitch+l;
+        for(let k=l;k<=right;k++,i++) {
+          const u=A.x+(k+.5)/S-x, f=clamp((u*vx+v*vy)*inv);
+          const d2=sq(u-f*vx)+sq(v-f*vy);
+          let R=r+dr*f, Ht=thick+dh*f;
+          if(d2>limit) continue;
+          let wood=0;
+          if(wickLength>0) {
+            const a=along+u*bamboo.dx+v*bamboo.dy;
+            const across=toWood+u*bamboo.dy-v*bamboo.dx;
+            const dist=Math.sqrt(sq(across)+sq(a-clamp(a,0,STICK.length)));
+            // 竹串の円筒に沿って両端へ濡れ広がる。軸に乗る山と左右の小さな返しを作る。
+            const wrap=1-smooth(.9,10.5,dist);
+            const crown=Math.sqrt(Math.max(0,1-sq(dist/(STICK.width*.66))));
+            const cuff=sq(clamp(1-Math.abs(dist-STICK.width*.74)/3.6));
+            R=Math.min(maxWrap,R+wickLength*wrap);
+            Ht+=1.65*wrap+2.35*cuff;
+            wood=STICK.width*(.62*crown+.36*wrap);
+          }
+          const a=clamp(.5+S*(R-Math.sqrt(d2)));
+          if(a<=.008) continue;
+          const q=clamp(d2/(R*R));
+          const rise=Ht*Math.sqrt(Math.max(.009,1-q))*(1-.11*q*smooth(12,34,R))*Math.min(1,a*1.7);
+          let count=layers[i];
+          if(!count) {
+            count=1; under[i]=wood; height[i]=wood+rise;
+          } else if(t-hotAt[i]>=SET.glass) {
+            // 第3・第4段階の上では旧い曲面を支持面として凍結。上の帯の高さを別に積む。
+            count++;
+            under[i]=height[i]; height[i]+=rise;
+          } else if(bead) {
+            // 終端の雫玉がまだ熱い面に触れたときも、合流点に小さな丸みを残す。
+            const old=height[i]-under[i];
+            height[i]=under[i]+old+rise*clamp(1-old/DOME.height);
+          } else {
+            // 熱い飴は同じ面に融合。境界線を描かず、合成した高さから法線を得る。
+            height[i]=Math.max(height[i],under[i]+rise);
+          }
+          hotAt[i]=t;
+          cover[i]=Math.max(cover[i],Math.round(255*a));
+          layers[i]=count; level=Math.max(level,count);
+        }
+      }
+      mark(l-4,top-4,right+shadowX+4,bottom+shadowY+4,t);
+      return level;
+    }
+
+    // 同一の層が出会うくぼみだけ、少し広い範囲の傾きを使って表面張力を表す。
+    // 異なる層の間は平滑化しない。元の高さとすべての着地座標も変更しない。
+    const reach=Math.round(S*1.5);
+    function meniscus(i,offset,slope) {
+      if(layers[i-offset]!==layers[i] || layers[i+offset]!==layers[i]) return slope;
+      const left=height[i-offset],right=height[i+offset];
+      const valley=left+right-2*height[i];
+      return mix(slope,(left-right)*S/(2*reach),smooth(-.035,.47,valley)*.86);
+    }
+    function cacheSlope(tile,i,n) {
+      const k=S*.125;
+      const tl=height[i-pitch-1],tr=height[i-pitch+1];
+      const bl=height[i+pitch-1],br=height[i+pitch+1];
+      const nx=(tl-tr+bl-br+2*(height[i-1]-height[i+1]))*k;
+      const ny=(tl+tr-bl-br+2*(height[i-pitch]-height[i+pitch]))*k;
+      tile.slopes[n*2]=meniscus(i,reach,nx);
+      tile.slopes[n*2+1]=meniscus(i,reach*pitch,ny);
+    }
+    const delta=d=>Math.round(S*d)*pitch+Math.round(.42*S*d);
+    const d1=delta(1.1), d2=delta(2.45), d3=delta(4.4), d4=delta(7.1);
+    const d5=delta(10.5), d6=delta(14.5), d7=shadowY*pitch+shadowX;
+    const acrossPlate=Math.round(S*1.2), downPlate=acrossPlate*pitch;
+    function prepare(tile) {
+      const pixels=tile.im.data;
+      tile.n=0;
+      for(let v=0;v<side && v+tile.y<h;v++) {
+        let i=zero+(v+tile.y)*pitch+tile.x;
+        for(let u=0;u<side && u+tile.x<w;u++,i++) {
+          const ix=v*side+u;
+          if(cover[i]) {
+            cacheSlope(tile,i,tile.n);
+            tile.idx[tile.n++]=ix;
+            continue;
+          }
+          const q=ix*4;
+          // 全周に短い接地影。右手前には高さに応じた落ち影と細い琥珀の透過影を置く。
+          const near=height[i-acrossPlate]+height[i+acrossPlate]+height[i-downPlate]+height[i+downPlate];
+          const a=height[i-d1],b=height[i-d2],c=height[i-d3],d=height[i-d4];
+          const e=height[i-d5],f=height[i-d6],g=height[i-d7];
+          if(near+a+b+c+d+e+f+g===0) { pixels[q+3]=0; continue; }
+          const contact=clamp(near*.24);
+          const cast=.33*clamp(a/2.8)+.24*clamp(b/4.8)+.17*clamp(c/7.6)+
+            .12*clamp(d/11)+.08*clamp(e/16)+.04*clamp(f/23)+.02*clamp(g/30);
+          const lens=clamp((c+d)*.047)*(1-clamp((a+b)*.14));
+          pixels[q]=12+141*lens;
+          pixels[q+1]=7+47*lens;
+          pixels[q+2]=9;
+          pixels[q+3]=Math.min(220,74*contact+197*cast+30*lens);
+        }
+      }
+      tile.dirty=false;
+    }
+
+    // 同じ蜜の色見本を鍋のグラデーションから採る。厚い部分ほど濃く光を吸収する。
+    const strip=buffer(512,1,true);
+    strip.fillStyle=linear(strip,0,0,512,0,...AMBER);
+    strip.fillRect(0,0,512,1);
+    const amber=strip.getImageData(0,0,512,1).data;
+    strip.canvas.width=1;
+    // 熱い蜜から結晶まで。冷えると揺らぎが止まり、映り込む光源の輪郭が絞られる。
+    const finishes=[
+      {at:0,           fade:0,   density:.235, shine:1,   hard:0,   alpha:.965},
+      {at:SET.hot,     fade:.27, density:.392, shine:.89, hard:.28, alpha:.95},
+      {at:SET.glass,   fade:.52, density:.497, shine:.84, hard:.76, alpha:.92},
+      {at:SET.crystal, fade:.82, density:.591, shine:.74, hard:1,   alpha:.94}
+    ];
+    const coldStep=Math.round(SET.crystal/STEP);
+    const cooling=Array.from({length:coldStep+1},(_,step)=>{
+      const age=step*STEP;
+      const k=age<SET.hot?1:age<SET.glass?2:3;
+      const a=finishes[k-1], b=finishes[k], u=smooth(b.at-b.fade,b.at,age);
+      return {
+        density:mix(a.density,b.density,u),shine:mix(a.shine,b.shine,u),
+        hard:mix(a.hard,b.hard,u),alpha:mix(a.alpha,b.alpha,u),liquid:k===1?1-u:0
+      };
+    });
+    function specular(f,x,y,nx,ny,nz,sharp) {
+      // 提灯の像が映る法線にだけ白を置く。反射の外側には加算しない。
+      const hx=(f.X-x)*.00116,hy=(f.Y-y)*.00116+.11;
+      const cosine=(nx*hx+ny*hy+nz)/Math.sqrt(1+hx*hx+hy*hy);
+      const beam=clamp(1-(1-cosine)*sharp);
+      return f.power*beam*beam;
+    }
+    const nearStep=Math.round(S*1.5)*pitch+Math.round(.63*S);
+    const farStep=Math.round(S*3.9)*pitch+Math.round(1.64*S);
+    // 各画素の最後の着地を辿る。交差では上の糸が光り、同じ断面では薄い縁が先に冷える。
+    function schedule(tile) {
+      tile.arrival=new Float32Array(tile.n);
+      tile.first=1; tile.lastFlash=0;
+      for(let n=0;n<tile.n;n++) {
+        const pos=tile.idx[n], i=zero+tile.x+(pos&63)+(tile.y+(pos>>6))*pitch;
+        const rim=1-clamp((height[i]-under[i])/13);
+        const a=wave.spot ? wave.radialAt(A.x+(tile.x+(pos&63)+.5)/S,A.y+(tile.y+(pos>>6)+.5)/S)
+                          : wave.arrival(hotAt[i])-.017*rim;
+        tile.arrival[n]=a;
+        tile.first=Math.min(tile.first,a-.025);
+        tile.lastFlash=Math.max(tile.lastFlash,a+.035);
+      }
+    }
+    function shineTile(tile,t,worldTime) {
+      const out=tile.im.data;
+      const sway=(lamps[1].X-lamps[1].x)*.00032;
+      if(wave && !tile.arrival) schedule(tile);
+      for(let n=0;n<tile.n;n++) {
+        const pos=tile.idx[n], sx=tile.x+(pos&63),sy=tile.y+(pos>>6),q=pos*4;
+        const x=(sx+.5)/S,y=(sy+.5)/S,i=zero+sx+sy*pitch;
+        const front=wave ? wave.progress-tile.arrival[n] : -1;
+        const glass=wave ? smooth(-.012,.022,front) : 0;
+        const flash=wave ? (1-smooth(.002,.021,Math.abs(front)))*wave.energy : 0;
+        const finish=cooling[clamp(Math.round((t-hotAt[i]+glass*SET.crystal)/STEP),0,coldStep)];
+        const liquid=finish.liquid, hard=finish.hard;
+        const rounding=.93+.07*hard;
+        let nx=tile.slopes[n*2]*rounding;
+        let ny=tile.slopes[n*2+1]*rounding;
+        if(liquid>0) {
+          nx+=.027*liquid*Math.sin(9*worldTime+y*.27+x*.13);
+          ny+=.021*liquid*Math.sin(12.1*worldTime+x*.22-y*.15);
+        }
+        const nz=1/Math.sqrt(1+nx*nx+ny*ny);
+        nx*=nz; ny*=nz;
+        const z=height[i],deep=clamp(z/DOME.height),stacked=layers[i];
+        const sideLight=nx*.53+ny*.848;
+        const edge=smooth(.86,.17,nz);
+        const clarityHere=mix(clarity*(.47+.53*hard),1,glass);
+        // 下絵と竹串を丸いレンズ越しに見る。左右に回り込んだ蜜にも木肌の色が透ける。
+        const bend=Math.min(z*(.54+.14*clarityHere),DOME.height*.54);
+        const lensX=clamp(Math.floor(x-nx*bend),0,A.w-1);
+        const lensY=clamp(Math.floor(y-ny*bend),0,A.h-1);
+        const sample=(lensX+lensY*A.w)*4;
+        const etch=loose?0:ground[sample]/255,wood=ground[sample+1]/255;
+        const through=(1-.67*edge)*(.5+.3*hard+.2*clarityHere);
+        const transmitted=(etch*.68+wood)*through;
+        // 光源と反対の裾にだけ蜜色の集光帯。重なりの裏側は新しい帯の影で締める。
+        const focus=1-smooth(.025,.29,Math.abs(sideLight-.685));
+        const caustic=(.41*smooth(.02,.71,sideLight)+.59*focus)*(1-.65*edge);
+        const seams=Math.min(2,stacked-1);
+        const step=stacked>1?1-smooth(.9,4.8,z-under[i]):0;
+        const shadow1=layers[i-nearStep]>stacked?clamp((height[i-nearStep]-z)*.21):0;
+        const shadow2=layers[i-farStep]>stacked?clamp((height[i-farStep]-z)*.14):0;
+        const shade=(1-.4*shadow1-.22*shadow2)*(1-.21*edge-.13*step);
+        const shoulder=.102*smooth(.05,.74,-sideLight);
+        const density=finish.density+.118*deep+.46*edge+.118*seams+shoulder
+                     -.105*clarityHere-.19*caustic-.105*transmitted
+                     -glass*(.114-.067*deep)*(1-edge)-.185*flash;
+        const tint=4*Math.round(clamp(density)*511);
+        const gold=caustic*(.62+.44*clarityHere+.52*glass)+transmitted*.52;
+        const red=(amber[tint]+gold*32)*shade;
+        const green=(amber[tint+1]+gold*53+wood*through*23)*shade;
+        const blue=(amber[tint+2]+gold*14+wood*through*29)*shade;
+
+        // 細い白い鏡面線は曲率に追従する。仕上がるほど古い部分にも鋭い反射が戻る。
+        const X=x+A.x,Y=y+A.y;
+        const lampsInGlass=specular(lamps[0],X,Y,nx,ny,nz,104+hard*141)+
+                           specular(lamps[1],X,Y,nx,ny,nz,122+hard*176)+
+                           specular(lamps[2],X,Y,nx,ny,nz,112+hard*145);
+        const rim=1-smooth(.014,.107-.029*hard,Math.abs(nz-.572-sway));
+        const facing=clamp(.39-sideLight*1.24);
+        const ribbon=(1-smooth(.009,.074-.024*hard,Math.abs(sideLight+.526+sway)))*
+                     smooth(.49,.76,nz);
+        const white=clamp((rim*facing*.96+ribbon*.72)*(.89+.19*clarityHere)
+                   +lampsInGlass*(1.28+.58*clarityHere)*finish.shine);
+        const shine=clamp(white*(1-.44*shadow1)*(1+.32*glass)+flash*(.14+.56*rim));
+        out[q]=mix(red+glass*12,255,shine);
+        out[q+1]=mix(green+glass*16,255,shine);
+        out[q+2]=mix(blue+glass*(8+gold*11),251,shine);
+        out[q+3]=cover[i]*clamp(finish.alpha-.061*clarityHere+.046*seams+.15*shine+.05*edge
+                              -.105*glass*(1-edge)+flash*.14);
+      }
+      sugar.putImageData(tile.im,tile.x,tile.y);
+    }
+    function draw(t,worldTime) {
+      readOutline(t);
+      for(const tile of tiles) {
+        const running=wave && wave.energy>.03 && wave.progress>=tile.first && wave.progress<=tile.lastFlash;
+        if(!tile.dirty && !running && t<tile.next) continue;
+        const fresh=tile.dirty;
+        if(fresh) prepare(tile);
+        const age=t-tile.last;
+        if(fresh || tile.n) shineTile(tile,t,worldTime);
+        tile.next=t+(age<SET.hot ? .026 : age<SET.glass ? .054 : .074)*(.87+.26*tile.delay);
+      }
+    }
+    function detach(t,worldTime) {
+      // 鉄板由来の影と彫り溝だけを外す。飴・重なり・気泡・離れた雫は残す。
+      loose=true;
+      for(const tile of tiles) {
+        if(tile.dirty) prepare(tile);
+        tile.im.data.fill(0);
+        shineTile(tile,t,worldTime);
+      }
+      grid.length=tiles.length=0;
+    }
+    function reset() {
+      for(const a of [height,under,hotAt,layers,cover]) a.fill(0);
+      grid.length=tiles.length=pending.length=0;
+      pending.push(...outline);
+      coveredLength=checked=clarity=lastLight=0;
+      loose=false; imprint();
+      sugar.clearRect(0,0,w,h);
+      canvas.style.visibility='visible';
+    }
+    return {lay,draw,levelAt,supportAt,heightAt,imprint,detach,reset,
+      lastAt:(x,y)=>hotAt[at(x,y)],get clarity() { return clarity; }};
+  }
+  const material=makeMaterial();
+
+  // 重力でしなるカテナリー。流出の始端、口を離れた糸の末端も曲線上を進む。
+  function drawThread(c,p,t,worldTime) {
+    if(t<=0||t>=LAST_LINE) return;
+    const a=clamp((t-CUT)/(LAST_LINE-CUT)),b=clamp(t/FALL);
+    const landing=lastLine && (lastLine.dome||lastLine);
+    const heightAtFoot=landing?landing.thickness:0;
+    const dx=foot.x-p.x,dy=foot.y-p.y-heightAtFoot*.14;
+    const stretch=clamp(Math.hypot(dx,dy-CUP.lift)/65);
+    const curvature=1.54+stretch*.89+viscosity(t)*.28;
+    const denom=Math.cosh(curvature)-1;
+    const r=foot.width*.5;
+    // 落ち口はだまりで広がり、くびれでは盤上に残る幅に合わせて細くなる。
+    const landedRadius=landing?landing.width*.5:r;
+    const contact=Math.min(landedRadius,r+7,mix(r,landedRadius,.38));
+    const knots=[];
+    for(let k=0;k<=22;k++) {
+      const u=mix(a,b,k/22),cat=(Math.cosh(curvature*u)-1)/denom;
+      const y=p.y+dy*mix(u,cat,.55+.27*stretch);
+      const x=p.x+u*dx+stretch*Math.sin(u*Math.PI)*.64;
+      const vx=dx+stretch*Math.PI*Math.cos(u*Math.PI)*.64;
+      const vy=dy*mix(1,curvature*Math.sinh(curvature*u)/denom,.55+.27*stretch);
+      const len=Math.max(.01,Math.hypot(vx,vy));
+      const strand=r*(.88-.22*u+.31*Math.pow(u,6)+.055*Math.sin(u*7-17*worldTime));
+      const free=clamp(strand*mix(.37,1,smooth(0,.21,u)),1.58,RIBBON.full*.47);
+      const width=mix(free,contact/1.09,Math.pow(u,9));
+      knots.push({x,y,X:vy/len*width,Y:-vx/len*width});
+    }
+    function band(left,right,fill) {
+      c.beginPath();
+      for(const v of knots) c.lineTo(v.x+v.X*left,v.y+v.Y*left);
+      for(let k=knots.length-1;k>=0;k--) {
+        const v=knots[k]; c.lineTo(v.x+v.X*right,v.y+v.Y*right);
+      }
+      c.closePath(); c.fillStyle=fill; c.fill();
+    }
+    band(-1.09,1.09,'#702005');
+    band(-1,.91,'#c54802');
+    band(-.91,.68,'#f58107');
+    band(-.74,.37,'#ffae0f');
+    band(-.68,-.35,'#ffd13d');
+    band(-.59,-.454,'#fffef3');
+    band(.52,.78,'#ffb017');
+    const end=knots[knots.length-1];
+    if(t<FALL) {
+      syrup(c,end.x,end.y,r*.89,r*1.02);
+    } else {
+      // 落ち口は蜜の返しとごく短い鏡面線だけ。明るい円で着地点を覆わない。
+      arc(c,end.x,end.y,contact*.93,contact*.49,.08,2.84,'#aa39048a',Math.max(.6,contact*.13));
+      arc(c,end.x,end.y,contact*.96,contact*.56,.51,1.66,'#ffd948',Math.max(.52,contact*.095));
+      arc(c,end.x,end.y,contact*.84,contact*.44,2.23,3.12,'#fffef5',Math.max(.58,contact*.09));
+    }
+  }
+  function drawLastDrops(c,p,t) {
+    for(const d of endDrops) {
+      if(t<d.start || d.landed) continue;
+      const forming=clamp((t-d.start)/(d.release-d.start));
+      const falling=clamp((t-d.release)/(d.hit-d.release));
+      const radius=d.diameter*.5*Math.sqrt(forming);
+      if(radius<.01) continue;
+      const wobble=Math.sin(18*forming)*.11*(1-falling);
+      const rx=radius*(1+wobble-.16*Math.sin(Math.PI*falling));
+      const ry=radius*(1.08-wobble+.28*Math.sin(Math.PI*falling));
+      const o=d.origin||p;
+      const x=d.target?mix(o.x,d.target.x,falling):o.x;
+      const y=d.target?mix(o.y+radius*1.12,d.target.y,falling*falling):o.y+radius*1.12;
+      if(!d.origin) line(c,p.x,p.y-1,x,y,'#f9b013',radius*(1.18-.77*forming));
+      syrup(c,x,y,rx,ry);
+      dot(c,x-rx*.32,y-ry*.42,rx*.255,'#fffee2');
+    }
+  }
+
+  // 湯気の曇り輪だけが蒸発し、鉄板上の飴と気泡は残る。
+  function drawCondensation(c,t) {
+    c.save(); c.clip(ironPath);
+    for(let i=mist.length-1;i>=0;i--) {
+      const m=mist[i],u=(t-m.t)/m.duration;
+      if(u>=1) { mist.splice(i,1); continue; }
+      const r=m.r*(.73+.57*Math.sqrt(clamp(u)));
+      c.globalAlpha=smooth(0,.15,u)*(1-smooth(.19,1,u));
+      const fog=radial(c,m.x,m.y,r,[0,'#17263600'],[.46,'#1d2d3e05'],
+                       [.68,'#14263516'],[.76,'#a4bac20a'],[1,'#a4bac200']);
+      dot(c,m.x,m.y,r,fog);
+    }
+    c.restore();
+  }
+  function drawBubbles(c,t) {
+    c.save();
+    for(const b of bubbles) {
+      const age=t-b.t;
+      const r=b.r*(.54+.46*smooth(0,.19,age));
+      const cooled=smooth(SET.glass,SET.crystal,age);
+      const buried=material.levelAt(b.x,b.y)>b.layer;
+      c.globalAlpha=(buried ? .42 : .96)*(.73+.27*cooled);
+      dot(c,b.x,b.y,r*1.08,'#702102cd');
+      oval(c,b.x+r*.13,b.y+r*.1,r*.8,r*.74,'#ffb520c7');
+      arc(c,b.x,b.y,r*.93,r*.88,.36,2.13,'#ffeb83',Math.max(.36,r*.31));
+      dot(c,b.x-r*.34,b.y-r*.38,r*(.32+.10*cooled),'#fffef2');
+    }
+    c.restore();
+  }
+  // 湯気は細く立ち、風でほどける。両端を透明にして鍋の縁を透かす。
+  function wisp(c,x,y,width,height,curl,opacity) {
+    c.save(); c.translate(x,y);
+    c.beginPath(); c.moveTo(0,0);
+    c.bezierCurveTo(-curl*.22,-height*.27,curl,-height*.36,curl*.47,-height*.58);
+    c.bezierCurveTo(curl*.12,-height*.75,-curl*.61,-height*.76,curl*.15,-height);
+    c.strokeStyle=linear(c,0,0,0,-height,[0,'#ffefcb00'],[.25,'#ffefcbbe'],
+      [.52,'#fff6e3'],[.78,'#fff8e396'],[1,'#fff8e300']);
+    for(const k of [1.65,1,.43]) {
+      c.globalAlpha=opacity*(k>1 ? .22 : .4);
+      c.lineWidth=width*k; c.stroke();
+    }
+    c.restore();
+  }
+  function drawSteam(c,t) {
+    for(let i=steam.length-1;i>=0;i--) {
+      const s=steam[i],u=(t-s.t)/s.duration;
+      if(u>=1) { steam.splice(i,1); continue; }
+      const x=s.x+u*s.drift+Math.sin(u*5.2+s.angle)*u*6;
+      const y=s.y-u*s.rise;
+      const r=s.size*(.57+u*1.46);
+      const opacity=.15*smooth(.02,.25,u)*(1-smooth(.34,1,u));
+      wisp(c,x,y+r,r,r*4.2,Math.sin(u*5.2+s.angle)*r,opacity);
+    }
+  }
+  function simmer(c,t) {
+    const wobble=Math.sin(1.53*t), drift=Math.cos(1.19*t+.8);
+    c.save(); c.translate(POT.x,POT.y);
+    c.beginPath(); c.ellipse(0,0,82,68,0,0,TAU); c.clip();
+    c.translate(0,8);
+    c.beginPath(); c.ellipse(0,0,78.5,63,0,0,TAU); c.clip();
+    c.lineCap='round';
+    // 蜜の対流で揺れる帯と、泡がほどけた後に薄く広がる波紋。
+    const current=new Path2D();
+    current.moveTo(-78,14+3*wobble);
+    current.bezierCurveTo(-39,45+9*drift,7,-22+14*wobble,79,-14+5*drift);
+    current.bezierCurveTo(35,-25+8*wobble,-25,64+5*drift,-78,14+3*wobble);
+    paint(c,current,linear(c,-69,0,72,0,[0,'#a42c0300'],[.24,'#d666054f'],
+      [.55,'#fff18573'],[.85,'#ffad1744'],[1,'#ffd95c00']));
+    for(let j=0;j<3;j++) {
+      const phase=(t*(.40+.041*j)+j*.37)%1;
+      const x=-36+34*j+drift*3,y=-3+16*Math.cos(j*4.3)+wobble*2;
+      const r=1.15+2.9*smooth(0,.36,phase);
+      c.globalAlpha=.82*smooth(0,.12,phase)*(1-smooth(.31,.39,phase));
+      oval(c,x,y,r,r*.82,'#b54208ab');
+      oval(c,x,y,r*.73,r*.57,'#ffc32a');
+      arc(c,x,y,r*.79,r*.67,3.41,4.63,'#ffffdb',1.2);
+      const u=clamp((phase-.33)/.67), reach=3+35*(1-sq(1-u));
+      c.globalAlpha=.76*smooth(0,.08,u)*(1-smooth(.15,.98,u));
+      arc(c,x,y,reach,reach*.69,.48,2.7,'#af3f086b',1.45);
+      arc(c,x,y-1,reach,reach*.69,.68,2.16,'#ffec73',1.16);
+      arc(c,x,y,reach,reach*.69,3.43,5.18,'#fff1a6',1.17);
+    }
+    c.globalAlpha=1;
+    syrupLight(c,1.4*wobble,drift,77.1+drift,61.8+wobble,t,.036*wobble);
+    c.restore();
+    for(let i=0;i<POT_WISPS;i++) {
+      const u=(t*(.315+.022*i)+i*.25)%1, a=t*1.28+i*2.3;
+      const x=POT.x-42+i*28+Math.sin(a)*6+u*7;
+      const y=POT.y+4+Math.cos(i*4.4)*12-86*u;
+      wisp(c,x,y,5+u*9,58+49*u,14*Math.cos(a+u*3.2),.235*Math.sin(Math.PI*u));
+    }
+  }
+  function drawHeat(t,worldTime) {
+    const c=heatLayer;
+    c.clearRect(0,0,W,H);
+    c.save(); c.clip(ironPath);
+    for(const f of lamps) {
+      c.globalAlpha=f.power;
+      glow(c,f.X,f.Y+65,222,240,'#ffb9531a');
+      glow(c,f.X-21,f.Y+87,178,42,'#ffdc9722',-.035);
+    }
+    c.restore();
+    simmer(c,worldTime);
+    if(startTime!==null) {
+      drawCondensation(c,t);
+      drawSteam(c,t);
+    }
+    if(bamboo && !peel) drawStick(c,bamboo);
+  }
+
+  function pose(t) {
+    if(startTime===null) return ready;
+    if(t<0) {
+      const u=clamp(1+t/APPROACH), a=smooth(0,.97,u);
+      const targetY=firstTouch.y-CUP.lift;
+      const lift=Math.min(44,.17*Math.hypot(firstTouch.x-ready.x,targetY-ready.y));
+      const p=ladlePose(mix(ready.x,firstTouch.x,a),mix(ready.y,targetY,a)
+                        -Math.sin(u*Math.PI)*lift,smooth(.28,1,u));
+      p.turn+=ready.turn*(1-a);
+      return p;
+    }
+    const back=clamp((t-POUR.duration)/1.19);
+    const s=smooth(.075,1,back);
+    return ladlePose(mix(hand.x,CUP.restX,s),
+      mix(hand.y-CUP.lift,CUP.restY,s)-Math.sin(back*Math.PI)*53,1-smooth(0,.72,back));
+  }
+
+  // 一杯ぶんの最後の雫が落ちるまでは、手を離しても道具を切り替えない。
+  const names={draw:'ひしゃくで 金魚を かく',stick:'竹串を のせる',seal:'追い飴で とめる',
+    fan:'うちわで あおぐ',peel:'ヘラを 下から すべらせる',lift:'金魚飴を もちあげる',
+    view:'金魚飴を 回す　左下の鉄板で もう一度'};
+  function changePhase(next,time) {
+    phase=next; phaseAt=time;
+    finger=null; gesture=null;
+    stage.setAttribute('aria-label',names[next]);
+  }
+  const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+  function glint(c,x,y,r,tilt=0,color='#ffffda') {
+    if(r<.2) return;
+    c.save(); c.translate(x,y); c.rotate(tilt);
+    c.beginPath(); c.moveTo(0,-r);
+    for(let i=0;i<4;i++) {
+      c.quadraticCurveTo(.075*r,-.075*r,r,0);
+      c.rotate(Math.PI/2);
+    }
+    c.closePath(); c.fillStyle=color; c.fill();
+    dot(c,0,0,.15*r,'#fff'); c.restore();
+  }
+  function blendStick(a,b,k) {
+    return {x:mix(a.x,b.x,k),y:mix(a.y,b.y,k),lean:mix(a.lean,b.lean,k)};
+  }
+  function nearestJoint(x=STICK.x,y=STICK.y+28) {
+    // お腹に近い、実際に注いだ場所を使う。点ひとつの作品でも留められる。
+    let index=0,best=Infinity;
+    for(let i=0;i<segmentCount;i++) {
+      const s=segments[i];
+      if(s.bead) continue;
+      const cost=sq(x-s.x)+sq(y-s.y);
+      if(cost<best) { best=cost; index=i; }
+    }
+    const s=segments[index], inset=30;
+    // 下端に描いた作品は串を内側に傾けて、柄尻まで見せる。
+    const tilt=Math.acos(clamp((H-34-s.y)/(STICK.length-inset)));
+    const lean=tilt>STICK.lean ? (s.x<W/2?-tilt:tilt) : STICK.lean;
+    const dx=-Math.sin(lean),dy=Math.cos(lean);
+    return {x:s.x,y:s.y,index,dist:Math.sqrt(best),
+      stick:{x:s.x-dx*inset,y:s.y-dy*inset,lean,dx,dy},
+      r:clamp(s.width*.74+8,16,25),h:15,base:material.heightAt(s.x,s.y)};
+  }
+  function stickPose(t) {
+    if(phase==='seal') {
+      const u=smooth(0,.47,t-phaseAt),p=blendStick(joint.from,joint.stick,u);
+      p.y-=Math.sin(Math.PI*u)*42;
+      return p;
+    }
+    if(phase!=='stick') return TRAY;
+    if(gesture && gesture.dragStick) return gesture.dragStick;
+    return {x:TRAY.x+Math.sin(t*3.2)*6,y:TRAY.y-8-6*Math.sin(t*4.4),
+            lean:TRAY.lean+.035*Math.sin(t*4.4)};
+  }
+  function inviteStick(c,time) {
+    const {stick,x,y}=joint, pulse=.5+.5*Math.cos(time*5);
+    const u=((time-phaseAt)/1.7)%1;
+    c.save(); c.lineCap='round';
+    // 串の置き場所には、実物と同じ長さの淡い映り込みだけを出す。
+    const X=stick.x+stick.dx*STICK.length,Y=stick.y+stick.dy*STICK.length;
+    c.globalAlpha=gesture ? .84 : .31+.23*pulse;
+    line(c,stick.x,stick.y,X,Y,'#563815ab',13);
+    line(c,stick.x,stick.y,X,Y,'#fff4b7',6);
+    c.globalAlpha=.55+pulse*.42;
+    arc(c,x,y,23+pulse*7,23+pulse*7,time*2,time*2+4.9,'#fff3ad',3);
+    if(!gesture) {
+      const v=smooth(.05,.89,u);
+      glint(c,mix(X,x,v),mix(Y,y,v),16*Math.sin(v*Math.PI),v*.67);
+    }
+    c.restore();
+    const p=stickPose(time);
+    drawStick(c,p,.56+.38*pulse);
+    glint(c,p.x-23*Math.sin(p.lean),p.y+23*Math.cos(p.lean),9+9*pulse,.21);
+  }
+
+  // 串が着いたら小鍋からひと雫だけすくい、同じ飴の高さ場に追い飴を盛る。
+  function sealJoint(age,t) {
+    if(!bamboo && age>=.47) {
+      bamboo=joint.stick;
+      material.imprint();
+      sound.tapStick();
+    }
+    if(age>=.93 && !joint.done) {
+      const u=smooth(.93,1.29,age), r=joint.r*Math.sqrt(.05+.95*u);
+      material.lay(joint.x,joint.y,r,joint.h*(.16+.84*u),t,null);
+      onHotIron(joint.x,joint.y,r,t);
+      if(u===1) {
+        joint.done=true;
+        captureBubbles(joint.x,joint.y,joint.r,4,t,material.levelAt(joint.x,joint.y));
+        sound.drop();
+      }
+    }
+  }
+  function sealLadle(age) {
+    const a=smooth(0,.29,age),b=smooth(.31,.85,age),d=smooth(1.25,1.83,age);
+    const dipX=POT.x-60,dipY=POT.y+44;
+    const x=mix(mix(mix(joint.ladle.x,dipX,a),joint.x,b),CUP.restX,d);
+    const y=mix(mix(mix(joint.ladle.y,dipY,a),joint.y-CUP.lift-14,b),CUP.restY,d)
+           -32*Math.sin(b*Math.PI)-48*Math.sin(d*Math.PI);
+    const tilt=joint.ladle.tilt*(1-a)+smooth(.52,.86,age)*(1-smooth(1.17,1.58,age));
+    return ladlePose(x,y,tilt);
+  }
+  function fastening(c,p,age) {
+    const wet=smooth(.79,.92,age)*(1-smooth(1.12,1.27,age));
+    if(wet>0) {
+      const end=mix(p.y,joint.y,smooth(.79,.93,age));
+      const start=mix(p.y,end,smooth(1.13,1.27,age));
+      const r=4.8*wet;
+      c.save(); c.lineCap='round';
+      line(c,p.x,start,joint.x,end,'#972804',r*2);
+      line(c,p.x-r*.11,start,joint.x-r*.11,end,'#ffad09',r*1.63);
+      line(c,p.x-r*.49,start,joint.x-r*.49,end,'#fffbc7',r*.27);
+      if(age<.93) syrup(c,joint.x,end,r*1.6,r*1.9);
+      c.restore();
+    }
+    return wet;
+  }
+
+  // 飴が途切れていたら、島ごとに冷却の起点とチューブを作る。隙間に架空の線は足さない。
+  function splitStrokes() {
+    const runs=[],drops=[];
+    let run=null;
+    for(let i=0;i<segmentCount;i++) {
+      const p=segments[i];
+      if(p.bead) { drops.push(p); run=null; continue; }
+      if(!run || distance(segments[i-1],p)>(segments[i-1].width+p.width)*.5+1) {
+        run=[]; runs.push(run);
+      }
+      run.push(p);
+    }
+    return {runs,drops};
+  }
+  function coolingWave() {
+    const {runs,drops}=splitStrokes(), arms=[],events=[];
+    let spot=null;
+    for(const run of runs) {
+      // 太い肩ではゆっくり、細い糸では速く進む弧長時計。両端の細い方を選ぶ。
+      let length=0;
+      for(let i=0;i<run.length;i++) {
+        const s=run[i];
+        if(i) length+=distance(s,run[i-1])*(.72+.43*clamp(s.width/23));
+        s.path=length;
+      }
+      let start=0, score=Infinity;
+      for(let i=0;i<run.length;i++) {
+        const s=run[i], toEnd=Math.min(s.path,length-s.path);
+        if(toEnd>Math.min(98,length*.22)) continue;
+        const cost=s.width+(s.dome ? .6*s.dome.width : 0)+toEnd*.044;
+        if(cost<=score) { start=i; score=cost; }
+      }
+      const origin=run[start].path, span=Math.max(.01,origin,length-origin);
+      // 動かさずに注いだ一粒は外周全部が「端」。一吹きごとに外から芯へ冷やす。
+      if(length<4 && runs.length===1 && pools.length)
+        spot=pools.reduce((a,b)=>a.r>b.r?a:b);
+      for(const s of run)
+        s.freeze=length<4 ? .903 : .05+.876*Math.abs(s.path-origin)/span;
+      // 同じ場所で停止した何百個もの標本は、ひとつの発光点として扱う。
+      for(const direction of [-1,1]) {
+        const points=[run[start]];
+        let since=0;
+        for(let i=start+direction;i>=0 && i<run.length;i+=direction) {
+          const p=run[i],last=points[points.length-1],d=distance(last,p);
+          if(d<1.85 && i>0 && i<run.length-1) continue;
+          if(p.freeze<=last.freeze) continue;
+          points.push(p); since+=d;
+          if(since>Math.max(77,length/28)) {
+            events.push({x:p.x,y:p.y,r:9,at:p.freeze});
+            since=0;
+          }
+        }
+        if(points.length>1) arms.push({points,k:1});
+      }
+    }
+    for(const p of pools) {
+      if(p.r<p.seed+1.5) continue;
+      const s=segments[p.first];
+      events.push({x:p.x,y:p.y,r:p.r,at:s.freeze,dome:true});
+    }
+    const radialAt=(x,y)=>.903-.845*clamp(Math.hypot(x-spot.x,y-spot.y)/spot.r);
+    drops.forEach((p,i)=>{
+      p.freeze=spot ? radialAt(p.x,p.y) : .074+.049*i;
+      events.push({x:p.x,y:p.y,r:p.width*.64,at:p.freeze});
+    });
+    const tie=segments[joint.index].freeze;
+    events.push({x:joint.x,y:joint.y,r:joint.r,at:tie,dome:true});
+    events.sort((a,b)=>a.at-b.at);
+    // 時刻から到達順へ変換。止まっていた秒数は伝播の距離に含めない。
+    const rate=1920,times=new Float32Array(POUR.duration*rate+1);
+    let k=0;
+    for(let j=0;j<times.length;j++) {
+      const t=j/rate;
+      while(k+1<segmentCount && segments[k+1].t<=t) k++;
+      const a=segments[k], b=segments[k+1];
+      times[j]=!b || b.bead || a.bead ? a.freeze :
+        mix(a.freeze,b.freeze,clamp((t-a.t)/Math.max(1e-6,b.t-a.t)));
+    }
+    return {runs,drops,arms,events,spot,radialAt,bursts:[],cursor:0,progress:0,goal:0,energy:0,
+      arrival:t=>t>POUR.duration+.001?tie:times[Math.round(t*rate)],
+      fanX:1140,fanY:785,dx:0,dy:0,lastWind:-1,stroke:0};
+  }
+  function fanStroke(amount,time,dx=0,dy=0) {
+    if(wave.goal>=1) return;
+    wave.goal=clamp(wave.goal+amount);
+    wave.stroke=clamp(wave.stroke+amount*6.5);
+    if(time-wave.lastWind>.105) {
+      wave.lastWind=time;
+      sound.whoosh();
+    }
+    wave.dx=clamp(wave.dx+dx*.8,-152,152);
+    wave.dy=clamp(wave.dy+dy*.7,-105,105);
+  }
+  function advanceCooling(time,dt) {
+    const w=wave, last=w.progress;
+    w.progress=Math.min(w.goal,last+dt*.345);
+    w.energy=mix(w.energy,w.progress>last?1:0,1-Math.exp(-dt*17));
+    w.stroke*=Math.exp(-dt*3.45);
+    w.dx*=Math.exp(-dt*8); w.dy*=Math.exp(-dt*8);
+    const x=gesture?clamp(gesture.x+gesture.offsetX,145,W-128):1140;
+    const y=gesture?clamp(gesture.y+gesture.offsetY,224,H-125):785;
+    w.fanX=mix(w.fanX,x,1-Math.exp(-dt*(gesture?24:8)));
+    w.fanY=mix(w.fanY,y,1-Math.exp(-dt*(gesture?24:8)));
+    let chime=0;
+    while(w.cursor<w.events.length && w.events[w.cursor].at<=w.progress) {
+      const e=w.events[w.cursor++];
+      w.bursts.push({...e,time});
+      chime=Math.max(chime,e.dome?2:1);
+    }
+    if(chime) sound.spark(chime===2,w.progress);
+    if(w.progress>=1 && !w.done) w.done=time;
+  }
+  function drawChain(c,time) {
+    const w=wave;
+    c.save(); c.lineCap=c.lineJoin='round';
+    if(w.spot && w.progress>=.058 && w.progress<=.903) {
+      const {x,y,r}=w.spot,d=r*(.903-w.progress)/.845,angle=w.progress*TAU*1.6;
+      c.globalAlpha=w.energy;
+      arc(c,x,y,d,d,angle-1.72,angle,'#fff7c5cc',2.7);
+      glint(c,x+d*Math.cos(angle),y+d*Math.sin(angle),12,angle);
+    }
+    // 光の先端と短い尾の両方を軌跡の上だけで補間する。折り返しを直線で飛び越えない。
+    for(const arm of w.arms) {
+      const a=arm.points;
+      if(w.progress<a[0].freeze || w.progress>a[a.length-1].freeze) continue;
+      while(arm.k<a.length-1 && a[arm.k].freeze<w.progress) arm.k++;
+      const p=a[arm.k-1], q=a[arm.k], u=clamp((w.progress-p.freeze)/(q.freeze-p.freeze));
+      const x=mix(p.x,q.x,u),y=mix(p.y,q.y,u);
+      c.globalAlpha=w.energy;
+      c.beginPath(); c.moveTo(x,y);
+      for(let i=arm.k-1;i>=0 && w.progress-a[i].freeze<.032;i--) c.lineTo(a[i].x,a[i].y);
+      c.lineWidth=clamp(p.width*.29,1.5,4.5); c.strokeStyle='#fff4adca'; c.stroke();
+      glint(c,x,y,14+4*Math.sin(time*43),time*3);
+    }
+    for(let i=w.bursts.length-1;i>=0;i--) {
+      const e=w.bursts[i],u=(time-e.time)/(e.dome ? .69 : .34);
+      if(u>=1) { w.bursts.splice(i,1); continue; }
+      const k=1-smooth(.09,1,u), r=e.r;
+      c.globalAlpha=k;
+      if(e.dome) {
+        arc(c,e.x,e.y,r*(.66+.64*u),r*(.66+.64*u),u*5,4.6+u*5,'#ffe378d9',3*k);
+        for(let j=0;j<5;j++) {
+          const a=j*TAU/5+.46,d=r*(.67+u*.91);
+          glint(c,e.x+d*Math.cos(a),e.y+d*Math.sin(a),(.21*r+6)*k,a+u);
+        }
+      }
+      glint(c,e.x-r*.24,e.y-r*.31,(e.dome?22+.57*r:12)*k,.17+u*.52);
+    }
+    c.restore();
+  }
+
+  // 藍染めの丸うちわ。竹骨、青海波、朱の金魚、縁の和紙を一度だけ描いておく。
+  function makeFan() {
+    const c=buffer(560,800);
+    c.scale(2,2); c.translate(140,233);
+    c.lineJoin=c.lineCap='round';
+    const handle=rounded(-10,-2,20,144,8);
+    paint(c,handle,linear(c,-10,0,10,0,[0,'#683414'],[.16,'#d89441'],[.36,'#ffe7a2'],
+      [.59,'#f8bc62'],[.87,'#cc7536'],[1,'#7f3b19']));
+    stroke(c,handle,'#6e3419',1.7);
+    for(let x=-7;x<=8;x+=3) line(c,x,19,x+.4,137,'#6d3d2447',.8);
+    for(const y of [7,119]) {
+      paint(c,rounded(-11,y,22,13,2),copper(c,-11,0,11,0));
+      for(let j=0;j<4;j++) line(c,-11,y+j*3+2,11,y+j*3,'#ab1f0fbc',1.8);
+    }
+    const paper=new Path2D('M-6 -16 C-54 -21 -110 -47 -113 -109 C-117 -179 -70 -211 0 -211 C70 -211 117 -179 113 -109 C110 -47 54 -21 6 -16 Q0 -14 -6 -16Z');
+    for(let i=-12;i<=12;i++) {
+      const a=i*.082;
+      line(c,0,7,91*Math.sin(a),-91*Math.cos(a),'#693114',3.6);
+      line(c,0,7,91*Math.sin(a),-91*Math.cos(a),'#f2bc67',2.1);
+    }
+    paint(c,paper,linear(c,0,-208,32,-18,[0,'#07306a'],[.38,'#125493'],[.74,'#138ea6'],[1,'#52d1bb']));
+    c.save(); c.clip(paper);
+    const rand=generator(115);
+    for(let i=-14;i<=14;i++) {
+      const a=i*.077;
+      line(c,0,9,232*Math.sin(a),-232*Math.cos(a),'#07265258',3);
+      line(c,1,9,232*Math.sin(a)+2,-232*Math.cos(a),'#9ee3ed55',1.1);
+    }
+    for(let i=0;i<800;i++) {
+      const x=rand()*228-114,y=rand()*198-211;
+      line(c,x,y,x+rand()*7,y+rand()*2-.8,i%2?'#b1f5f136':'#04124930',.58);
+    }
+    for(let j=0;j<5;j++) for(let i=-3;i<=3;i++) {
+      const x=i*42+21*(j%2),y=-76+j*15;
+      for(const r of [8,12,16,20]) arc(c,x,y,r,r,Math.PI,TAU,'#f5fff0bb',1.38);
+    }
+    c.save(); c.translate(-1,-127); c.rotate(-.34); c.scale(.20,.20); c.translate(-683,-512);
+    paint(c,fish,linear(c,465,375,780,684,[0,'#ffb241'],[.41,'#ff4828'],[1,'#c81a24']));
+    stroke(c,fish,'#ffedbb',12);
+    stroke(c,new Path2D('M530 365 Q695 496 544 646 M773 480 L907 404 M786 515 L971 511 M773 543 L906 610'),
+      '#ffe998',10);
+    dot(c,434,465,27,'#fff5dd'); dot(c,430,465,16,'#292339'); dot(c,425,461,5,'#fff');
+    c.restore();
+    for(const [x,y,r] of [[-70,-155,6],[-79,-136,3],[49,-173,3],[56,-157,7],[-26,-178,3]]) {
+      arc(c,x,y,r,r,0,TAU,'#c5fffb',1.7); dot(c,x-r*.36,y-r*.42,1.23,'#fff');
+    }
+    c.restore();
+    stroke(c,paper,'#582413',7); stroke(c,paper,'#f8c477',5); stroke(c,paper,'#fffbcc',2.6);
+    return c.canvas;
+  }
+  let fanImage=null;
+  function drawFan(c,time,leave=0) {
+    if(!fanImage) fanImage=makeFan();
+    const w=wave,age=time-phaseAt;
+    const beat=(time-w.lastWind)*15, push=w.stroke*Math.sin(beat);
+    const enter=phase==='fan'?1-smooth(0,.48,age):0;
+    const idle=Math.sin(time*4.3),pulse=.5+.5*idle;
+    const x=w.fanX+enter*239+leave*300+push*29+idle*5;
+    const y=w.fanY+enter*69+leave*73+push*13+idle*6;
+    const lean=-.35+idle*.086+push*.42+w.dx*.0027;
+    // 風の筋はうちわの縁から作品の中心へ流す。待機中も短い一吹きで方向を示す。
+    const ox=x+Math.sin(lean)*139,oy=y-Math.cos(lean)*139;
+    const direction=ox>W/2?-1:1;
+    c.save(); c.lineCap='round';
+    for(let k=0;k<4;k++) {
+      const f=(time*(w.stroke>.08?2.4:.82)+.264*k)%1;
+      const start=ox+direction*(71+f*(128+151*w.stroke)),h=oy+44*k-88-f*59;
+      const span=direction*(41+125*w.stroke+46*Math.sin(f*Math.PI));
+      const curl=new Path2D();
+      curl.moveTo(start,h); curl.bezierCurveTo(start+span*.32,h+13,start+.86*span,h-38,start+span,h-30);
+      curl.bezierCurveTo(start+span+direction*19,h-18,start+span+direction*5,h-10,start+span-2*direction,h-19);
+      c.globalAlpha=(.36+.6*w.stroke)*Math.sin(f*Math.PI)*(1-enter)*(1-leave);
+      stroke(c,curl,'#9fe9ff',4.1); stroke(c,curl,'#f3fffe',1.66);
+      dot(c,start+span*.72,h-37,2.8,'#f4ffff');
+    }
+    c.restore();
+    c.save(); c.translate(x,y); c.rotate(lean);
+    c.scale(1-.19*Math.abs(push)-.001*Math.abs(w.dx),1-.23*Math.abs(push)-.001*Math.abs(w.dy));
+    glow(c,0,-104,164,154,'rgba(114,238,255,'+(.24+.34*pulse)+')');
+    if(!gesture) shadow(c,15,'#95f2ffb3',0,0);
+    else shadow(c,11,'#121629b0',8,18);
+    c.drawImage(fanImage,-140,-233,280,400);
+    unshadow(c); glint(c,-79,-184,8+12*pulse,.24);
+    c.restore();
+  }
+
+  // 剥がす時点で、影を除いた作品だけを一枚に写す。串も小さな雫も同じ変換で運ぶ。
+  function startPeeling(t,time) {
+    material.detach(t,time);
+    const picture=buffer(1,1); resolution(picture,Math.min(pixelRatio,1.5));
+    drawStick(picture,bamboo);
+    picture.drawImage(sugar.canvas,IRON.x,IRON.y,IRON.w,IRON.h);
+    drawBubbles(picture,t);
+    const shade=buffer(W/2,H/2);
+    shade.drawImage(picture.canvas,0,0,W/2,H/2);
+    shade.globalCompositeOperation='source-in';
+    shade.fillStyle='#190c0c'; shade.fillRect(0,0,W/2,H/2);
+    sugar.canvas.style.visibility='hidden';
+    let l=W,r=0,top=H,bottom=0;
+    for(const run of wave.runs) for(const p of run) {
+      const d=(p.dome||p).width*.5;
+      l=Math.min(l,p.x-d); r=Math.max(r,p.x+d);
+      top=Math.min(top,p.y-d); bottom=Math.max(bottom,p.y+d);
+    }
+    const cx=(l+r)/2,cy=(top+bottom)/2;
+    let best=Infinity,edge;
+    // 実際の輪郭の下端を選び、なるべく串の横に刃を入れる。
+    for(const run of wave.runs) for(const p of run) {
+      const y=p.y+(p.dome||p).width*.5;
+      const cost=bottom-y+Math.abs(cx-p.x)*.35+smooth(72,39,Math.abs(p.x-joint.x))*26;
+      if(cost<best) { edge={x:p.x,y}; best=cost; }
+    }
+    peel={picture:picture.canvas,shade:shade.canvas,cx,cy,x:edge.x,y:edge.y+34,
+      length:clamp(88+(edge.y-top)*.52,155,330),progress:0,goal:0,shift:0};
+    changePhase('peel',time);
+    sound.spark(true,1);
+  }
+  function drawPeeling(c,time) {
+    const p=peel,age=time-phaseAt;
+    const up=phase==='lift'?smooth(.02,1.05,age):0;
+    const u=p.progress, s=smooth(.08,1,u),h=53*s+98*up;
+    const pulse=.5+.5*Math.sin(time*5.4);
+    const enter=phase==='lift'?1:smooth(0,.65,age);
+    const ready=gesture?0:1-smooth(.03,.37,u);
+    // 下端近くでは柄を内側へ寝かせ、刃の中心を支点に起こしながら差し込む。
+    const tilt=(p.x>W/2?1:-1)*1.17*smooth(770,935,p.y)*(1-smooth(0,.63,u));
+    const angle=mix(.083,tilt-.037+ready*.04*Math.sin(time*4),enter);
+    const tip=p.y-u*p.length-13*pulse*ready+up*246;
+    const tipX=p.x+p.shift*(1-.79*smooth(0,.42,u));
+    const scale=mix(1,1.29,enter);
+    const x=mix(83,tipX-108*scale*Math.sin(angle),enter);
+    const y=mix(598,tip+108*scale*Math.cos(angle),enter)-Math.sin(enter*Math.PI)*81;
+    // 影は鉄板に残り、刃が滑るにつれ作品と離れる。
+    const dx=(W/2-p.cx)*up*.73, dy=(H*.53-p.cy)*up*.6;
+    c.save();
+    c.translate(p.cx+dx+4+h*.27,p.cy+dy+6+h*.26);
+    c.rotate(-.038*s-.034*up);
+    c.globalAlpha=.68-.28*up;
+    c.drawImage(p.shade,-p.cx,-p.cy,W,H);
+    c.globalAlpha=.18;
+    c.drawImage(p.shade,-p.cx+3+h*.06,-p.cy+4+h*.12,W,H);
+    c.restore();
+    if(enter<1) drawFan(c,time,smooth(0,.4,age));
+    drawSpatula(c,x,y,angle,scale,(1-up)*(.54+.41*pulse));
+    if(enter>=1 && !up) {
+      c.save(); c.translate(tipX,tip); c.rotate(angle);
+      glint(c,-31+54*pulse,4,12+pulse*7,.23);
+      c.restore();
+      if(!gesture) {
+        c.save(); c.lineCap='round';
+        for(let k=0;k<3;k++) {
+          const v=(age*1.08+k*.30)%1;
+          c.globalAlpha=Math.sin(v*Math.PI)*.87;
+          const yy=tip+97-v*147;
+          for(const dir of [-1,1]) {
+            line(c,tipX+dir*55,yy,tipX+dir*55,yy-21,'#fff7bd',3);
+            dot(c,tipX+dir*55,yy-27,2,'#fff');
+          }
+        }
+        c.restore();
+      }
+    }
+    c.save();
+    c.translate(p.cx+dx,p.cy+dy-h);
+    c.rotate(-.038*s-.034*up+.026*Math.sin(up*Math.PI*2));
+    c.scale(1+.037*s+.075*up,1-.072*s+.13*up);
+    c.globalAlpha=.78*s;
+    c.drawImage(p.shade,-p.cx+1,-p.cy+6,W,H);
+    c.globalAlpha=1;
+    c.drawImage(p.picture,-p.cx,-p.cy,W,H);
+    if(s>0) {
+      for(const q of [joint,...pools]) {
+        if(q.r<16) continue;
+        const f=smooth(.1,.22,u)*(1-up),v=(time*.93+q.y*.01)%1;
+        glint(c,q.x-p.cx-q.r*.39,q.y-p.cy-q.r*.52,f*17*Math.pow(Math.sin(v*Math.PI),5),v);
+      }
+    }
+    c.restore();
+  }
+
+  // どの工程も小さな狙いを要求しない。タップで一手、ドラッグでは動かした分だけ進める。
+  const backHit=p=>p.x>=12 && p.x<=236 && p.y>=815 && p.y<=H;
+  function takeTool(p,time) {
+    if(!['stick','fan','peel','view'].includes(phase)) return false;
+    gesture={...p,time,travel:0};
+    if(phase==='stick') {
+      gesture.tray=p.y>876 && p.x>393 && p.x<980;
+      gesture.home=joint;
+    } else if(phase==='fan') {
+      gesture.offsetX=wave.fanX-p.x; gesture.offsetY=wave.fanY-p.y;
+      fanStroke(.176,time);
+    } else if(phase==='view') {
+      gesture.back=backHit(p); viewer.hold();
+    }
+    return true;
+  }
+  function moveTool(p,time) {
+    const g=gesture, dx=p.x-g.x,dy=p.y-g.y,d=Math.hypot(dx,dy);
+    if(!d) return;
+    g.travel+=d;
+    if(phase==='stick' && g.travel>7) {
+      const u=smooth(7,126,g.travel),v=g.tray?u:1;
+      const tip={x:mix(TRAY.x,p.x,v),y:mix(TRAY.y,p.y-35*v,v)};
+      const target=nearestJoint(tip.x,tip.y+30);
+      const magnet=smooth(116,29,target.dist);
+      joint=target.dist<183?target:g.home;
+      const free={...tip,lean:mix(TRAY.lean,joint.stick.lean,u)};
+      g.dragStick=blendStick(free,joint.stick,magnet*u*.92);
+    } else if(phase==='fan') {
+      fanStroke(Math.min(d,252)/1480,time,dx,dy);
+    } else if(phase==='peel') {
+      const step=Math.max(0,-dy+.22*Math.abs(dx))/peel.length;
+      peel.goal=clamp(peel.goal+step);
+      peel.shift=clamp(peel.shift+dx*.46,-92,92);
+    } else if(phase==='view') {
+      if(g.travel>14) g.back=false;
+      if(!g.back) viewer.turn(dx,dy,time-g.time);
+    }
+    g.x=p.x; g.y=p.y; g.time=time;
+  }
+  function letGo(time) {
+    const g=gesture;
+    if(phase==='stick') {
+      if(!g.tray && g.travel<=7) {
+        const near=nearestJoint(g.x,g.y);
+        if(near.dist<136) joint=near;
+      }
+      joint.from=stickPose(time);
+      joint.ladle=pose(time-startTime-APPROACH);
+      changePhase('seal',time);
+    } else if(phase==='peel' && g.travel<20) {
+      peel.goal=clamp(peel.goal+.27);
+    } else if(phase==='view' && g.back && backHit(g)) {
+      newPour(time);
+    }
+  }
+  function newPour(time) {
+    viewer.dispose();
+    light.style.visibility='hidden'; light.style.opacity='1';
+    air.canvas.style.opacity='1';
+    joint=bamboo=wave=peel=viewer=null;
+    lastLine=pool=neck=firstTouch=startTime=placedAt=null;
+    simulated=stepIndex=inputIndex=segmentCount=gripX=gripY=0;
+    nextMist=nextVapor=bubbleTravel=0;
+    nextBubble=38; lastCross=-1; nextChime=2.62;
+    hand.x=hand.y=hand.vx=hand.vy=foot.x=foot.y=foot.speed=0;
+    foot.width=RIBBON.full;
+    for(const list of [segments,pools,bubbles,steam,mist,touches]) list.length=0;
+    for(const d of endDrops) { d.origin=d.target=null; d.landed=false; }
+    material.reset();
+    sound.reset();
+    lastHeat=-1;
+    changePhase('draw',time);
+  }
+  function updateCraft(t,time,dt) {
+    const age=time-phaseAt;
+    if(phase==='draw') {
+      advance(t);
+      if(t>=POUR.duration && segmentCount) {
+        joint=nearestJoint();
+        changePhase('stick',time);
+      }
+    } else if(phase==='seal') {
+      sealJoint(age,t);
+      if(age>=1.84) {
+        wave=coolingWave();
+        changePhase('fan',time);
+      }
+    } else if(phase==='fan') {
+      advanceCooling(time,dt);
+      if(wave.done && time-wave.done>.45) startPeeling(t,time);
+    } else if(phase==='peel') {
+      const previous=peel.progress;
+      peel.progress=Math.min(peel.goal,previous+dt*2.36);
+      if(peel.progress>previous) sound.scrape(peel.progress);
+      if(peel.progress>=1 && age>=.68) {
+        sound.lift();
+        changePhase('lift',time);
+      }
+    } else if(phase==='lift') {
+      if(!viewer && age>=.18) viewer=makeViewer();
+      if(viewer && age>=.62) {
+        const k=smooth(.62,1.24,age);
+        light.style.visibility='visible';
+        light.style.opacity=String(k);
+        air.canvas.style.opacity=String(1-k);
+        viewer.draw(time,dt);
+        if(k>=1) {
+          changePhase('view',time);
+          air.canvas.style.opacity='1';
+          peel.picture.width=peel.shade.width=1;
+          peel=null;
+        }
+      }
+    }
+  }
+
+  function drawAir(t,worldTime) {
+    const c=air,age=worldTime-phaseAt,p=phase==='seal'?sealLadle(age):pose(t);
+    c.clearRect(0,0,W,H);
+    if(startTime!==null) {
+      displayFish(c,material.clarity,t);
+      if(!peel) drawBubbles(c,t);
+    }
+    if(!peel) restingSpatula(c);
+    if(phase==='draw') restingStick(c);
+    if(phase==='stick') inviteStick(c,worldTime);
+    if(phase==='seal' && !bamboo) drawStick(c,stickPose(worldTime));
+    ladleShadow(c,p);
+    if(startTime===null) drawInvitation(c,worldTime);
+    if(t>0 && t<POUR.duration) drawThread(c,p,t,worldTime);
+    if(phase==='seal') {
+      const wet=fastening(c,p,age);
+      const fill=.27*smooth(.17,.32,age)*(1-smooth(.86,1.24,age));
+      drawLadle(c,p,fill,worldTime,wet);
+    } else {
+      const wet=t<0?smooth(-.076,0,t):(1-smooth(CUT,POUR.duration,t))*(1-.70*thinning(t));
+      drawLadle(c,p,remaining(t),worldTime,wet);
+      if(phase==='draw' && startTime!==null) drawLastDrops(c,p,t);
+    }
+    if(phase==='fan') {
+      drawChain(c,worldTime);
+      drawFan(c,worldTime);
+    }
+    if(peel) drawPeeling(c,worldTime);
+  }
+
+  // 光にかざす場面。頂点は盤の論理座標のまま、鉄板からの高さを +Z とする。
+  // 位置・法線・材質の三つ組を頂点ごとに持つ。16bit インデックスだけで分割して描ける。
+  function makeCandyMesh() {
+    const blocks=[],bounds=[];
+    let vertices=[],faces=[],opaque=true;
+    let left=W,right=0,top=H,bottom=0,high=0;
+    function include(x,y,z,r) {
+      bounds.push({x,y,z,r});
+      left=Math.min(left,x-r); right=Math.max(right,x+r);
+      top=Math.min(top,y-r); bottom=Math.max(bottom,y+r);
+      high=Math.max(high,z+r);
+    }
+    function finishBlock() {
+      if(faces.length) blocks.push({vertices:new Float32Array(vertices),faces:new Uint16Array(faces),opaque});
+      vertices=[]; faces=[];
+    }
+    function reserve(count) {
+      if(vertices.length/9+count>65000) finishBlock();
+    }
+    function vertex(x,y,z,nx,ny,nz,a,b,kind) {
+      const inv=1/Math.max(1e-8,Math.hypot(nx,ny,nz));
+      vertices.push(x,y,z,nx*inv,ny*inv,nz*inv,a,b,kind);
+    }
+    function bridge(a,b,n) {
+      for(let j=0;j<n;j++) {
+        const k=(j+1)%n;
+        faces.push(a+j,b+j,a+k,a+k,b+j,b+k);
+      }
+    }
+    // 下は接地で浅く、上は表面張力で丸く。径と高さはそれぞれの滞留時の実測値。
+    function dome(x,y,z,r,h,layers=1,kind=0,skirt=.18) {
+      const n=kind===2?8:r<12?16:36, m=kind===2?4:r<12?10:20;
+      reserve((m+1)*n);
+      if(kind!==2) include(x,y,z+h*.5,Math.max(r,h*.68));
+      for(let j=0;j<=m;j++) {
+        const a=(j/m-.5)*Math.PI, ca=Math.cos(a),sa=Math.sin(a);
+        const hz=h*(sa>=0?1-skirt:skirt),start=vertices.length/9;
+        for(let i=0;i<n;i++) {
+          const t=i*TAU/n,ux=Math.cos(t)*ca,uy=Math.sin(t)*ca;
+          vertex(x+r*ux,y+r*uy,z+skirt*h+hz*sa,ux/r,uy/r,sa/hz,h,layers,kind);
+        }
+        if(j) bridge(start-n,start,n);
+      }
+    }
+    // 白竹の軸は中実。尖った先、丸い側面、柄尻の切り口を別の輪でつなぐ。
+    const {x:bx,y:by,dx,dy}=bamboo, L=STICK.length, radius=STICK.width*.5;
+    const z0=joint.base*.38+1.6,nWood=24;
+    let prev=-1;
+    for(const [along,mul,end] of [[0,.03,-1],[14,.95,0],[24,1,0],[L-3,1,0],
+                                  [L-.5,.95,.35],[L,.80,1],[L,0,1]]) {
+      const start=vertices.length/9;
+      const x=bx+dx*along,y=by+dy*along,z=mix(z0,0,along/L);
+      include(x,y,z,radius);
+      for(let j=0;j<nWood;j++) {
+        const a=j*TAU/nWood,u=Math.cos(a),v=Math.sin(a),r=radius*mul;
+        vertex(x+r*u*dy,y-r*u*dx,z+r*v,u*dy+dx*end,-u*dx+dy*end,v,along,u,1);
+      }
+      if(prev!==-1) bridge(prev,start,nWood);
+      prev=start;
+    }
+    // 気泡も元の位置に封入。竹と一緒に、屈折させる背景へ先に描く。
+    for(const b of bubbles) {
+      const z=material.heightAt(b.x,b.y)*.52;
+      dome(b.x,b.y,z-b.r,b.r,b.r*2,1,2,.5);
+    }
+    finishBlock();
+    opaque=false;
+    function tube(run) {
+      // 元の記録は全て残し、三角形の輪だけは等位置・直線での重複をまとめる。
+      const points=[run[0]];
+      for(let i=1;i<run.length;i++) {
+        const a=points[points.length-1],b=run[i],next=run[i+1],d=distance(a,b);
+        if(d<.08) continue;
+        let corner=false;
+        if(next) {
+          const vx=next.x-b.x,vy=next.y-b.y;
+          corner=((b.x-a.x)*vx+(b.y-a.y)*vy)<.96*d*Math.hypot(vx,vy);
+        }
+        if(!next || d>=5 || corner || Math.abs(b.width-a.width)>.83 ||
+           Math.abs(b.thickness-a.thickness)>.59 || Math.abs(b.base-a.base)>.84) points.push(b);
+      }
+      const n=run.length>12000?12:20;
+      function ring(i) {
+        const p=points[i],a=points[i-1]||p,b=points[i+1]||p;
+        const len=Math.max(.01,distance(a,b)),r=p.width*.5,h=p.thickness;
+        let tx=(b.x-a.x)/len,ty=(b.y-a.y)/len;
+        if(len===.01) {
+          const d=Math.max(.01,distance(p,a));
+          tx=(p.x-a.x)/d; ty=(p.y-a.y)/d;
+        }
+        const dr=clamp((b.width-a.width)*.5/len,-1,1);
+        const dh=clamp((b.thickness-a.thickness)/len,-1,1);
+        const dz=clamp((b.base-a.base)/len,-2,2);
+        include(p.x,p.y,p.base+h*.56,Math.max(r,h*.88));
+        const first=vertices.length/9;
+        for(let k=0;k<n;k++) {
+          const angle=k*TAU/n,u=Math.cos(angle),v=Math.sin(angle);
+          const bulge=v>0 ? .87 : .44,z=.44+v*bulge;
+          const sideways=u/r,nz=v/(bulge*h);
+          const slope=sideways*u*dr+nz*(dz+dh*z);
+          vertex(p.x-ty*r*u,p.y+tx*r*u,p.base+h*z,
+            -ty*sideways-tx*slope,tx*sideways-ty*slope,nz,h*1.31,p.layer,0);
+        }
+        return first;
+      }
+      for(let i=1;i<points.length;i++) {
+        reserve(n*2);
+        if(i===1 || !vertices.length) ring(i-1);
+        const b=ring(i);
+        bridge(b-n,b,n);
+      }
+      // 尖った折り返しで輪が反転しても、丸い肩が断面をふさぐ。
+      for(let i=0;i<points.length;i++) {
+        const p=points[i],a=points[i-1],b=points[i+1];
+        if(a && b && (p.x-a.x)*(b.x-p.x)+(p.y-a.y)*(b.y-p.y)>.44*distance(a,p)*distance(b,p)) continue;
+        dome(p.x,p.y,p.base,p.width*.5,p.thickness*1.31,p.layer,0,.336);
+      }
+    }
+    for(const run of wave.runs) tube(run);
+    for(const p of pools) {
+      if(p.r>p.seed+.26) dome(p.x,p.y,p.base,p.r,p.peak*1.24,segments[p.first].layer);
+    }
+    for(const p of wave.drops) dome(p.x,p.y,p.base,p.width*.5,p.thickness*1.45,p.layer);
+    dome(joint.x,joint.y,joint.base,joint.r,joint.h*1.26,1.35);
+    for(const sign of [-1,1]) {
+      const d=sign*(joint.r*.75+2);
+      dome(joint.x+dx*d,joint.y+dy*d,z0-3,8.5,10,1.28);
+    }
+    finishBlock();
+    return {blocks,bounds,center:[(left+right)/2,(top+bottom)/2,high*.34]};
+  }
+
+  const focal=2048;
+  function camera(mesh,yaw,pitch) {
+    const c=Math.cos(yaw),s=Math.sin(yaw),a=Math.cos(pitch),b=Math.sin(pitch);
+    // 列優先。画面の下向き Y を上向きに直し、縦横の二軸を回してから透視投影する。
+    const turn=new Float32Array([c,b*s,-a*s, 0,a,b, s,-b*c,a*c]);
+    const [cx,cy,cz]=mesh.center;
+    let extent=0;
+    for(const p of mesh.bounds) {
+      const x=p.x-cx,y=cy-p.y,z=p.z-cz,depth=-s*x+c*z;
+      const X=c*x+s*z,Y=a*y-b*depth,Z=b*y+a*depth;
+      const avoidReturn=Math.min((p.r-X)/(W/2-238),(p.r-Y)/(820-H/2));
+      const frame=Math.max((Math.abs(X)+p.r)/(W*.431),(Math.abs(Y)+p.r)/(H*.432),avoidReturn);
+      // 奥行きが最大になる真横でも、手前の頂点をニアクリップ面より奥に保つ。
+      const near=(Z+p.r)/focal;
+      extent=Math.max(extent,frame+near,2.1*near);
+    }
+    // 横から見たときの過剰なズームを抑えつつ、柄尻まで画面に収める。
+    return {turn,zoom:Math.min(2.52,1/Math.max(.01,extent))};
+  }
+
+  // 夕空と水面、遠い夜店。目に見える背景と、飴の中に映り込む背景は同じ絵。
+  function lantern(c,x,y,size,tilt,cream=false) {
+    c.save(); c.translate(x,y); c.scale(size,size); c.rotate(tilt);
+    glow(c,0,8,130,135,cream?'#ffce6579':'#ff602479');
+    line(c,0,-234,0,-57,'#261930',4.2);
+    line(c,0,56,0,82,'#631e1c',3.8);
+    for(let k=-3;k<=3;k++) line(c,0,72,k*1.6,93-Math.abs(k),'#e1491b',1.65);
+    const skin=new Path2D('M-22 -53 C-58 -46 -58 46 -22 53 L22 53 C58 46 58 -46 22 -53Z');
+    paint(c,skin,radial(c,0,-5,70,[0,'#fffadc'],[.29,cream?'#fff99b':'#ffb849'],
+      [.62,cream?'#ffba39':'#fc3f1b'],[.78,cream?'#ed7824':'#c22a26'],[1,'#48132d']));
+    c.save(); c.clip(skin);
+    for(let i=-7;i<=7;i++) {
+      const a=new Path2D(); a.moveTo(-60,i*7);
+      a.quadraticCurveTo(0,i*8.1,60,i*7);
+      stroke(c,a,'#5516265e',2.1);
+    }
+    line(c,-29,-50,-29,51,'#fffec82e',7);
+    c.restore();
+    for(const s of [-1,1]) {
+      paint(c,rounded(-23,s*54-6,46,12,4),'#29162a');
+      line(c,-19,s*54,18,s*54,'#cb6e40',2);
+    }
+    c.restore();
+  }
+  function dusk() {
+    const c=buffer(W,H),random=generator(8029);
+    c.fillStyle=linear(c,0,0,0,H,[0,'#151637'],[.15,'#49416c'],[.32,'#cb7080'],
+      [.48,'#ffae62'],[.58,'#ffdc80'],[.67,'#b75352'],[1,'#12132b']);
+    c.fillRect(0,0,W,H);
+    const sx=725,sy=469;
+    glow(c,sx,sy,627,481,'#ffcb72e3');
+    glow(c,sx,sy,341,303,'#fff0a8f7');
+    for(let i=0;i<53;i++) {
+      const y=234+random()*322,x=random()*W;
+      glow(c,x,y,36+random()*306,4+random()*16,i%3?'#ffdfac40':'#85326226',-.026);
+    }
+    dot(c,sx,sy,75,radial(c,sx,sy,75,[0,'#fffef5'],[.92,'#fffee0'],[1,'#fff8b7']));
+    glow(c,sx,sy,146,146,'#fffedfae');
+    for(let i=0;i<3;i++) {
+      const hill=new Path2D();
+      hill.moveTo(0,H);
+      for(let x=0;x<W+20;x+=19) {
+        const h=596+i*31-46*sq((x-698)/700)+51*noise(x*.004,i*16)+12*noise(x*.024,15*i);
+        hill.lineTo(x,h);
+      }
+      hill.lineTo(W,H); hill.closePath();
+      paint(c,hill,['#9a456763','#54265882','#382242d4'][i]);
+    }
+    // 水面に揺れる夕日の道。手前ほど反射を細かく分断する。
+    c.fillStyle=linear(c,0,654,0,H,[0,'#d57366'],[.29,'#884964'],[.68,'#432c52'],[1,'#1b1933']);
+    c.fillRect(0,654,W,H-654);
+    glow(c,sx,697,442,137,'#ffb750cd');
+    for(let i=0;i<1100;i++) {
+      const f=random(),y=654+(H-654)*f,x=random()*W;
+      const length=(random()*65+3)*(.31+f);
+      const warm=Math.abs(x-sx)<(54+f*133)*random()*1.73;
+      line(c,x,y,x+length,y,warm?'#ffdd83b8':i%2?'#ffbe872e':'#26174440',random()*2+.4);
+    }
+    for(let side=0;side<2;side++) {
+      c.save(); if(side) { c.translate(W,0); c.scale(-1,1); }
+      for(let j=7;j>=0;j--) {
+        const x=j*56-13,scale=1-j*.09,y=773-j*14;
+        c.save(); c.translate(x,y); c.scale(scale,scale);
+        c.fillStyle='#211531'; c.fillRect(-73,-108,142,146);
+        const roof=new Path2D('M-93 -109 L-57 -175 L46 -175 L93 -109Z');
+        paint(c,roof,j%2?'#7a2843':'#49214a');
+        stroke(c,roof,'#321630',5);
+        for(let n=0;n<6;n++) {
+          const x=n*27-79;
+          paint(c,rounded(x,-112,26,29,7),n%2?'#a1433f':'#e78d57');
+          dot(c,x+10,-78,6,'#ffc168');
+        }
+        glow(c,0,-61,85,57,'#ff9a3688');
+        c.restore();
+      }
+      c.fillStyle=linear(c,0,690,0,H,[0,'#19142e'],[1,'#0e1023']);
+      const bank=new Path2D('M0 688 Q170 736 426 691 L298 753 L117 913 L0 1040Z');
+      paint(c,bank,c.fillStyle);
+      c.restore();
+    }
+    const cord=new Path2D('M-56 139 Q280 26 553 -32 M806 -24 Q1114 42 1411 181');
+    stroke(c,cord,'#19162e',7);
+    for(const [x,y,s,a,cream] of [[57,248,1.54,-.06,0],[216,153,1.08,.09,1],
+      [355,78,.77,-.06,0],[482,36,.57,.12,1],[920,43,.61,.02,0],
+      [1053,100,.87,.1,1],[1201,182,1.25,-.08,0],[1340,312,1.64,.1,1]])
+      lantern(c,x,y,s,a,Boolean(cream));
+    // 物が遠ざかるほど輪郭が溶けるよう、最後に小さくぼかして奥へ退かせる。
+    const sky=buffer(W,H);
+    sky.filter='blur(4px)';
+    sky.drawImage(c.canvas,-8,-7,W+16,H+14);
+    sky.filter='none';
+    sky.globalCompositeOperation='destination-over'; sky.drawImage(c.canvas,0,0);
+    sky.globalCompositeOperation='source-over';
+    c.canvas.width=1;
+    const vignette=radial(sky,W/2,H*.47,827,[0,'#18082600'],[.55,'#18082600'],[1,'#190e3485']);
+    sky.fillStyle=vignette; sky.fillRect(0,0,W,H);
+    for(let i=0;i<69;i++) {
+      const side=i%2, x=side?W-340*random()**1.64:340*random()**1.64;
+      const y=552+random()*512,r=3+random()**2*33;
+      const color=i%3?'#ffb849':'#fa4936';
+      glow(sky,x,y,r*2.9,r*2.9,color+'69');
+      dot(sky,x,y,r,radial(sky,x,y,r,[0,'#fffbd2a5'],[.72,color+'ae'],[1,color+'00']));
+    }
+    return sky.canvas;
+  }
+
+  // WebGL 1 の標準機能だけを使う。背景・竹・気泡を描いた色を第二パスで屈折させる。
+  const skyVertex=`
+    attribute vec2 point;
+    varying mediump vec2 uv;
+    void main() {
+      uv=point*.5+.5;
+      gl_Position=vec4(point,0.0,1.0);
+    }`;
+  const skyFragment=`
+    precision mediump float;
+    uniform sampler2D scene;
+    varying mediump vec2 uv;
+    void main() { gl_FragColor=texture2D(scene,uv); }`;
+  const candyVertex=`
+    attribute vec3 point, normal, material;
+    uniform vec3 pivot;
+    uniform mat3 rotation;
+    uniform mediump float zoom, focus;
+    varying mediump vec3 vPosition, vNormal, vMaterial;
+    void main() {
+      vec3 axis=vec3(1.0,-1.0,1.0);
+      vec3 p=rotation*((point-pivot)*axis)*zoom;
+      vNormal=rotation*(normal*axis);
+      vPosition=p;
+      vMaterial=material;
+      gl_Position=vec4(p.xy*focus/vec2(683.0,512.0),-p.z,focus-p.z);
+    }`;
+  const candyFragment=`
+    #ifdef GL_FRAGMENT_PRECISION_HIGH
+      precision highp float;
+    #else
+      precision mediump float;
+    #endif
+    varying mediump vec3 vPosition, vNormal, vMaterial;
+    uniform sampler2D scene;
+    uniform vec2 viewport;
+    uniform mediump float clock, focus, zoom;
+    float shine(vec3 n,vec3 eye,vec3 lamp,float power) {
+      vec3 halfDir=normalize(eye+normalize(lamp));
+      return pow(max(0.0,dot(n,halfDir)),power);
+    }
+    void main() {
+      vec3 eye=normalize(vec3(0.0,0.0,1.0)-vPosition/focus);
+      vec3 n=normalize(vNormal);
+      if(dot(n,eye)<0.0) n=-n;
+      float facing=clamp(dot(n,eye),0.0,1.0);
+      float edge=1.0-facing;
+      vec2 uv=gl_FragCoord.xy/viewport;
+      float drift=sin(clock*.93)*.13;
+      vec3 key=vec3(-.91+drift,1.24,.62);
+      if(vMaterial.z>1.5) {
+        float spec=shine(n,eye,key,19.0);
+        vec3 air=mix(vec3(1.0,.81,.35),vec3(.62,.22,.055),edge);
+        gl_FragColor=vec4(air+spec*.89,1.0);
+        return;
+      }
+      if(vMaterial.z>.5) {
+        float grain=sin(vMaterial.y*44.0+.71*sin(vMaterial.x*.17))*.053;
+        float light=.61+.32*dot(n,normalize(key))+.14*facing+grain;
+        vec3 bamboo=mix(vec3(.56,.28,.11),vec3(1.0,.94,.73),light);
+        float gloss=shine(n,eye,key,28.0);
+        gl_FragColor=vec4(bamboo+.17*gloss,1.0);
+        return;
+      }
+
+      float thick=vMaterial.x;
+      float overlap=clamp(vMaterial.y-1.0,0.0,2.4);
+      vec3 through=refract(-eye,n,1.0/1.51);
+      vec2 offset=(through.xy+eye.xy)*zoom*(thick*2.9+7.0)/vec2(1366.0,1024.0);
+      vec3 behind=mix(texture2D(scene,uv).rgb,texture2D(scene,uv+offset).rgb,.79);
+      // 厚いドームと重なりほど青、緑の順に吸収される。薄い線の中心を明るく保つ。
+      float path=.185+.84*pow(max(.01,thick/37.0),.74)+.21*overlap+.58*edge*edge;
+      vec3 transmission=exp(-path*vec3(.16,1.51,5.2));
+      float sun=1.0-smoothstep(.01,.45,length((uv+offset-vec2(.53,.542))*vec2(1.33,1.0)));
+      float caustic=dot(n.xy,vec2(.57,-.8216));
+      float band=1.0-smoothstep(.024,.21,abs(caustic-.69));
+      vec3 light=.71*behind+vec3(.56,.35,.096)+sun*vec3(.31,.26,.07);
+      vec3 amber=light*transmission;
+      amber+=vec3(.21,.11,.006)*max(0.0,caustic)+vec3(.46,.41,.068)*band;
+      amber*=1.0-.56*smoothstep(.49,.99,edge);
+      // 光源の像は法線と視線に追従。薄い縁にフレネル反射と帯状のクリアコート。
+      vec3 reflected=reflect(-eye,n);
+      vec3 env=texture2D(scene,clamp(.5+.49*reflected.xy,.0,1.0)).rgb;
+      float fresnel=.04+.96*pow(edge,4.0);
+      amber=mix(amber,env*1.09+vec3(.18,.09,.02),fresnel*.79);
+      float strip=(1.0-smoothstep(.009,.084,abs(n.y-.29+n.x*.49+drift*.5)))*smoothstep(.42,.84,facing);
+      float rim=(1.0-smoothstep(.012,.065,abs(facing-.43)))*smoothstep(-.25,.71,n.y-n.x);
+      float spec=1.42*shine(n,eye,key,137.0)+shine(n,eye,vec3(.96,.81+drift,.5),212.0)
+                +.59*shine(n,eye,vec3(.08,-1.0,.05),123.0);
+      vec3 coat=vec3(1.0,.99,.91)*(spec+.60*strip+.77*rim);
+      gl_FragColor=vec4(amber+coat,1.0);
+    }`;
+
+  function webglScene(gl,mesh,sky) {
+    const programs=[],buffers=[],textures=[];
+    function releaseGL() {
+      gl.useProgram(null);
+      for(const p of programs) gl.deleteProgram(p);
+      for(const b of buffers) gl.deleteBuffer(b);
+      for(const tex of textures) gl.deleteTexture(tex);
+    }
+    function program(vert,frag,uniforms) {
+      const p=gl.createProgram();
+      programs.push(p);
+      for(const [type,source] of [[gl.VERTEX_SHADER,vert],[gl.FRAGMENT_SHADER,frag]]) {
+        const shader=gl.createShader(type);
+        gl.shaderSource(shader,source); gl.compileShader(shader);
+        if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS)) {
+          const error=gl.getShaderInfoLog(shader);
+          gl.deleteShader(shader);
+          throw new Error(error);
+        }
+        gl.attachShader(p,shader); gl.deleteShader(shader);
+      }
+      gl.bindAttribLocation(p,0,'point');
+      gl.bindAttribLocation(p,1,'normal');
+      gl.bindAttribLocation(p,2,'material');
+      gl.linkProgram(p);
+      if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      const loc={};
+      for(const name of uniforms) loc[name]=gl.getUniformLocation(p,name);
+      return {p,loc};
+    }
+    function upload(target,data) {
+      const b=gl.createBuffer();
+      buffers.push(b); gl.bindBuffer(target,b); gl.bufferData(target,data,gl.STATIC_DRAW);
+      return b;
+    }
+    const w=gl.drawingBufferWidth,h=gl.drawingBufferHeight;
+    function texture(source) {
+      const tex=gl.createTexture();
+      textures.push(tex);
+      gl.bindTexture(gl.TEXTURE_2D,tex);
+      for(const key of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])
+        gl.texParameteri(gl.TEXTURE_2D,key,gl.CLAMP_TO_EDGE);
+      for(const key of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])
+        gl.texParameteri(gl.TEXTURE_2D,key,gl.LINEAR);
+      if(source) {
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+      }
+      return tex;
+    }
+    try {
+      const bg=program(skyVertex,skyFragment,['scene']);
+      const model=program(candyVertex,candyFragment,
+        ['pivot','rotation','zoom','focus','scene','viewport','clock']);
+      const loc=model.loc;
+      const quad=upload(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]));
+      const blocks=mesh.blocks.map(m=>({
+        v:upload(gl.ARRAY_BUFFER,m.vertices),i:upload(gl.ELEMENT_ARRAY_BUFFER,m.faces),
+        count:m.faces.length,opaque:m.opaque
+      }));
+      gl.activeTexture(gl.TEXTURE0);
+      const scenery=texture(sky),behind=texture(null);
+      gl.viewport(0,0,w,h);
+      gl.useProgram(bg.p); gl.uniform1i(bg.loc.scene,0);
+      gl.useProgram(model.p);
+      gl.uniform3fv(loc.pivot,mesh.center);
+      gl.uniform1f(loc.focus,focal);
+      gl.uniform2f(loc.viewport,w,h);
+      gl.uniform1i(loc.scene,0);
+      gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND);
+      gl.enableVertexAttribArray(0);
+      gl.depthFunc(gl.LEQUAL);
+      function pass(opaque) {
+        for(const b of blocks) {
+          if(b.opaque!==opaque) continue;
+          gl.bindBuffer(gl.ARRAY_BUFFER,b.v);
+          for(let k=0;k<3;k++) gl.vertexAttribPointer(k,3,gl.FLOAT,false,36,k*12);
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,b.i);
+          gl.drawElements(gl.TRIANGLES,b.count,gl.UNSIGNED_SHORT,0);
+        }
+      }
+      function draw(view,time) {
+        gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+        gl.disable(gl.DEPTH_TEST);
+        gl.useProgram(bg.p);
+        gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
+        gl.bindTexture(gl.TEXTURE_2D,scenery);
+        gl.bindBuffer(gl.ARRAY_BUFFER,quad);
+        gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+        gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+        gl.enable(gl.DEPTH_TEST);
+        gl.enableVertexAttribArray(1); gl.enableVertexAttribArray(2);
+        gl.useProgram(model.p);
+        gl.uniformMatrix3fv(loc.rotation,false,view.turn);
+        gl.uniform1f(loc.zoom,view.zoom);
+        gl.uniform1f(loc.clock,time%(TAU/.93));
+        pass(true);
+        gl.bindTexture(gl.TEXTURE_2D,behind);
+        gl.copyTexSubImage2D(gl.TEXTURE_2D,0,0,0,0,0,w,h);
+        pass(false);
+      }
+      return {draw,dispose:releaseGL};
+    } catch(error) {
+      releaseGL();
+      throw error;
+    }
+  }
+
+  // WebGL を利用できない時とコンテキスト復旧待ちの間だけ、同じ三角形を深度付きで投影。
+  function softwareScene(mesh,sky) {
+    const w=1024,h=768,ctx=buffer(w,h,true);
+    light.appendChild(ctx.canvas);
+    ctx.drawImage(sky,0,0,w,h);
+    const back=ctx.getImageData(0,0,w,h).data,frame=ctx.createImageData(w,h);
+    const depth=new Float32Array(w*h),out=frame.data;
+    const buf=new Float32Array(65000*6),[cx,cy,cz]=mesh.center;
+    function triangle(i,j,k) {
+      const x=buf[i],y=buf[i+1],bx=buf[j]-x,by=buf[j+1]-y,dx=buf[k]-x,dy=buf[k+1]-y;
+      const area=bx*dy-dx*by;
+      if(Math.abs(area)<.0001) return;
+      const l=Math.max(0,Math.floor(x+Math.min(0,bx,dx))),r=Math.min(w-1,Math.ceil(x+Math.max(0,bx,dx)));
+      const top=Math.max(0,Math.floor(y+Math.min(0,by,dy))),bottom=Math.min(h-1,Math.ceil(y+Math.max(0,by,dy)));
+      for(let py=top;py<=bottom;py++) for(let px=l;px<=r;px++) {
+        const u=((px-x)*dy-(py-y)*dx)/area,v=((py-y)*bx-(px-x)*by)/area,a=1-u-v;
+        if(u<0 || v<0 || a<0) continue;
+        const d=a*buf[i+2]+u*buf[j+2]+v*buf[k+2],q=py*w+px;
+        if(depth[q]>=d) continue;
+        depth[q]=d;
+        for(let ch=0;ch<3;ch++)
+          out[4*q+ch]=a*buf[i+3+ch]+u*buf[j+3+ch]+v*buf[k+3+ch];
+      }
+    }
+    function draw({turn:m,zoom}) {
+      depth.fill(-Infinity); out.set(back);
+      for(const block of mesh.blocks) {
+        const v=block.vertices,f=block.faces;
+        for(let i=0,j=0;i<v.length;i+=9,j+=6) {
+          const x=v[i]-cx,y=cy-v[i+1],z=v[i+2]-cz;
+          const d=zoom*(m[2]*x+m[5]*y+m[8]*z),s=(w/W)*zoom*focal/(focal-d);
+          const px=w*.5+s*(m[0]*x+m[3]*y+m[6]*z),py=h*.5-s*(m[1]*x+m[4]*y+m[7]*z);
+          buf[j]=px; buf[j+1]=py; buf[j+2]=d;
+          const nx=m[0]*v[i+3]-m[3]*v[i+4]+m[6]*v[i+5];
+          const ny=m[1]*v[i+3]-m[4]*v[i+4]+m[7]*v[i+5];
+          const nz=m[2]*v[i+3]-m[5]*v[i+4]+m[8]*v[i+5];
+          const shine=248*Math.pow(clamp(-nx*.39+ny*.47+nz*.79),36);
+          if(block.opaque) {
+            const b=.69+.26*nz+.11*ny-.08*nx;
+            buf[j+3]=268*b+shine; buf[j+4]=211*b+shine; buf[j+5]=139*b+shine;
+          } else {
+            const t=v[i+6],edge=1-Math.abs(nz),path=.22+t*.024+.52*edge+.18*(v[i+7]-1);
+            const sample=4*(w*clamp(Math.round(py+ny*t*s),0,h-1)+clamp(Math.round(px-nx*t*s),0,w-1));
+            const band=67*(1-smooth(.04,.29,Math.abs(.5*nx-.86*ny-.68)));
+            buf[j+3]=(159+back[sample]*.65)*Math.exp(-path*.24)+shine+band;
+            buf[j+4]=(91+back[sample+1]*.74)*Math.exp(-path*1.27)+shine+band;
+            buf[j+5]=(27+back[sample+2]*.66)*Math.exp(-path*4.2)+shine+band*.21;
+          }
+        }
+        for(let i=0;i<f.length;i+=3) triangle(6*f[i],6*f[i+1],6*f[i+2]);
+      }
+      ctx.putImageData(frame,0,0);
+    }
+    return {draw,dispose:()=>ctx.canvas.remove()};
+  }
+
+  function makeViewer() {
+    const mesh=makeCandyMesh(),sky=dusk(),canvas=canvasById('glass');
+    const ratio=Math.min(pixelRatio,2048/W);
+    canvas.width=Math.round(W*ratio); canvas.height=Math.round(H*ratio);
+    let gl=null,renderer=null,software=false;
+    function fallback() {
+      if(renderer) renderer.dispose();
+      renderer=softwareScene(mesh,sky); software=true;
+    }
+    function connect() {
+      try {
+        if(!gl) gl=canvas.getContext('webgl',{alpha:false,antialias:true,depth:true});
+        if(!gl || gl.isContextLost()) { fallback(); return; }
+        const gpu=webglScene(gl,mesh,sky);
+        if(renderer) renderer.dispose();
+        renderer=gpu; software=false;
+      } catch(error) {
+        console.warn('WebGL',error);
+        fallback();
+      }
+    }
+    function lost(e) { e.preventDefault(); if(!software) fallback(); }
+    canvas.addEventListener('webglcontextlost',lost);
+    canvas.addEventListener('webglcontextrestored',connect);
+    connect();
+    let yaw=-.19,pitch=.16,vy=0,vp=0,held=false,start=null,last=-1;
+    function hold() {
+      held=true; vy=vp=0;
+    }
+    function turn(dx,dy,dt) {
+      const k=Math.PI/526,sec=clamp(dt,1/96,.12);
+      yaw+=dx*k; pitch+=dy*k;
+      vy=mix(vy,clamp(dx*k/sec,-4,4),.54);
+      vp=mix(vp,clamp(dy*k/sec,-4,4),.54);
+    }
+    function draw(time,dt) {
+      if(start===null) start=time;
+      const age=time-start;
+      if(!held) {
+        // 初めの小さな揺れで、表と裏に回せることを見せる。触れた角度からは戻さない。
+        yaw=-.19+.32*Math.sin(age*1.26)-.24*(1-smooth(0,1.36,age));
+        pitch=.15+.14*Math.sin(age*.98);
+      } else {
+        if(!gesture) { yaw+=vy*dt; pitch+=vp*dt; }
+        vy*=Math.exp(-dt*5.8); vp*=Math.exp(-dt*5.8);
+      }
+      if(software && time-last<1/30-.001) return;
+      last=time;
+      renderer.draw(camera(mesh,yaw,pitch),time);
+    }
+    function dispose() {
+      canvas.removeEventListener('webglcontextlost',lost);
+      canvas.removeEventListener('webglcontextrestored',connect);
+      renderer.dispose(); sky.width=canvas.width=canvas.height=1;
+    }
+    return {draw,hold,turn,dispose};
+  }
+  function drawReturn(c,time) {
+    c.clearRect(0,0,W,H);
+    // 左下に元の鉄板とひしゃくを小さく残す。ここをタップすると次の一杯へ。
+    const pulse=.5+.5*Math.sin(time*3.2);
+    c.save(); c.translate(121,919-3*pulse); c.rotate(-.052);
+    if(gesture && gesture.back) c.scale(.92,.92);
+    const board=rounded(-91,-68,182,136,12);
+    shadow(c,14,'#100823c9',3,6);
+    paint(c,board,'#8e381b'); unshadow(c);
+    c.save(); c.clip(board);
+    c.drawImage(base.canvas,-99,-74,198,148);
+    c.fillStyle='#111a31a6'; c.fillRect(-94,-71,188,142);
+    c.restore();
+    stroke(c,board,'#ffd078',3.2);
+    c.save(); c.scale(.29,.29); c.translate(-W/2,-H/2);
+    const p=ladlePose(747,666,.07);
+    drawLadle(c,p,1,time,0);
+    c.restore();
+    c.lineJoin=c.lineCap='round';
+    const back=new Path2D('M25 14 C40 -30 -7 -30 -49 -17 M-30 -38 L-52 -16 L-26 -4');
+    stroke(c,back,'#271320',16);
+    stroke(c,back,'#fff5cc',10);
+    glint(c,81,-66,9+10*pulse,.23);
+    c.restore();
+  }
+
+  // Web Audio API。最初の指で初めて起動し、すべての音をその場で合成する。
+  const sound=(()=>{
+    let ac=null,out,echo,wind,hiss,heat,grain;
+    let nextDrum=2.2,adjustAt=0,lastSwell=-1,lastScrape=-1,lastSpark=-1;
+    const rand=generator(331421);
+    function resume() {
+      if(ac && ac.state!=='running') {
+        try { const resumed=ac.resume(); if(resumed) resumed.catch(()=>{}); } catch(_) {}
+      }
+    }
+    function noiseBand(hz,q,volume,offset) {
+      const noiseSource=ac.createBufferSource(),b=ac.createBiquadFilter(),amp=ac.createGain();
+      noiseSource.buffer=grain; noiseSource.loop=true;
+      b.type='bandpass'; b.frequency.value=hz; b.Q.value=q;
+      amp.gain.value=volume;
+      noiseSource.connect(b); b.connect(amp); amp.connect(out);
+      noiseSource.start(0,offset);
+      return {band:b,gain:amp.gain};
+    }
+    function start() {
+      if(ac) { resume(); return; }
+      try {
+        const Audio=window.AudioContext||window['webkitAudioContext'];
+        if(!Audio) return;
+        ac=new Audio();
+        resume();
+        out=ac.createGain(); out.gain.value=.43; out.connect(ac.destination);
+        const delay=ac.createDelay(1),damp=ac.createBiquadFilter(),reflection=ac.createGain();
+        echo=ac.createGain(); echo.gain.value=.23;
+        delay.delayTime.value=.294;
+        damp.type='lowpass'; damp.frequency.value=1180;
+        reflection.gain.value=.28;
+        echo.connect(delay); delay.connect(damp); damp.connect(out);
+        damp.connect(reflection); reflection.connect(delay);
+        grain=ac.createBuffer(1,Math.floor(ac.sampleRate*4.33),ac.sampleRate);
+        const data=grain.getChannelData(0);
+        for(let i=0;i<data.length;i++) data[i]=rand()*2-1;
+        // 夜風と、熱い飴が鉄板に触れる熱音を別の周波数帯で合成。
+        wind=noiseBand(379,.92,.091,0);
+        hiss=noiseBand(3910,1.18,0,.723);
+        heat=noiseBand(911,1.7,0,1.42);
+        document.addEventListener('visibilitychange',()=>{
+          if(!ac) return;
+          if(document.hidden) {
+            try { const paused=ac.suspend(); if(paused) paused.catch(()=>{}); } catch(_) {}
+          } else resume();
+        });
+      } catch(_) { ac=null; }
+    }
+    function tone(at,f0,f1,level,duration,attack,send=false) {
+      const osc=ac.createOscillator(),envelope=ac.createGain();
+      osc.type='sine';
+      osc.frequency.setValueAtTime(f0,at);
+      osc.frequency.exponentialRampToValueAtTime(f1,at+duration*.57);
+      envelope.gain.setValueAtTime(.00001,at);
+      envelope.gain.exponentialRampToValueAtTime(level,at+attack);
+      envelope.gain.exponentialRampToValueAtTime(.00001,at+duration);
+      osc.connect(envelope);
+      envelope.connect(out); if(send) envelope.connect(echo);
+      osc.start(at); osc.stop(at+duration+.021);
+    }
+    // 遠くの太鼓。皮の低い響きだけに短い残響を送る。
+    function taiko(at,v) {
+      tone(at,112,63,.099*v,.97,.014,true);
+      tone(at,167,108,.035*v,.73,.015,true);
+      tone(at,285,161,.014*v,.34,.01,true);
+    }
+    function swell(t,r) {
+      if(!ac || t-lastSwell<.28 || now()-startTime-APPROACH-t>.15) return;
+      lastSwell=t;
+      const a=ac.currentTime, f=320-r*3+rand()*38;
+      tone(a,f*.68,f,.041,.29,.052);
+      tone(a+.058,f*1.65,f*1.34,.011,.22,.022);
+    }
+    function bead(d) {
+      if(!ac || now()-startTime-APPROACH>POUR.duration+.21) return;
+      const t=ac.currentTime, f=8100/d;
+      tone(t,f,f*1.53,.023,.19,.009);
+      tone(t,f*.51,f*.42,.043,.15,.012);
+    }
+    // 硬化中の糖の収縮音。二つの短い非整数倍音を数ミリ秒ずらす。
+    function contraction() {
+      const a=ac.currentTime,f=2230+rand()*950;
+      tone(a,f,f*1.016,.017,.125,.0018);
+      tone(a+.002,f*1.47,f*1.49,.006,.086,.002);
+      if(rand()<.45) tone(a+.039,f*.85,f*.86,.007,.091,.001);
+    }
+    function rustle(at,from,to,volume,duration) {
+      const src=ac.createBufferSource(),b=ac.createBiquadFilter(),amp=ac.createGain();
+      src.buffer=grain; b.type='bandpass'; b.Q.value=1.46;
+      b.frequency.setValueAtTime(from,at);
+      b.frequency.exponentialRampToValueAtTime(to,at+duration*.8);
+      amp.gain.setValueAtTime(.00001,at);
+      amp.gain.exponentialRampToValueAtTime(volume,at+duration*.19);
+      amp.gain.exponentialRampToValueAtTime(.00001,at+duration);
+      src.connect(b); b.connect(amp); amp.connect(out);
+      src.start(at,rand()*3,duration);
+    }
+    function tapStick() {
+      if(!ac) return;
+      tone(ac.currentTime,647,395,.07,.122,.002);
+      tone(ac.currentTime+.012,1179,876,.018,.09,.002);
+    }
+    function drop() {
+      if(ac) tone(ac.currentTime,320,693,.046,.28,.011);
+    }
+    function whoosh() {
+      if(ac) rustle(ac.currentTime,1110,315,.31,.42);
+    }
+    function spark(dome,progress) {
+      if(!ac || (!dome && ac.currentTime-lastSpark<.12)) return;
+      lastSpark=ac.currentTime;
+      const f=[784,880,988,1175,1319,1568,1760,1976][Math.floor(7*progress)];
+      tone(lastSpark,f,f*1.004,dome ? .043 : .014,dome ? .65 : .32,.004,true);
+      if(dome) tone(lastSpark+.053,f*1.5,f*1.506,.023,.72,.008,true);
+    }
+    function scrape(progress) {
+      if(!ac || ac.currentTime-lastScrape<.092) return;
+      lastScrape=ac.currentTime;
+      rustle(lastScrape,1280+1100*progress,2350,.078,.23);
+    }
+    function lift() {
+      if(!ac) return;
+      const a=ac.currentTime;
+      rustle(a,670,4650,.24,.23);
+      for(let j=0;j<5;j++) tone(a+j*.026,790+j*346,486+j*204,.038,.084,.002);
+      tone(a+.11,659,684,.045,.49,.003,true);
+      tone(a+.21,988,992,.036,.63,.012,true);
+    }
+    function reset() {
+      lastSwell=lastSpark=lastScrape=-1;
+      if(ac) tone(ac.currentTime,880,524,.034,.28,.004);
+    }
+    function tick(t) {
+      if(!ac || ac.state!=='running') return;
+      const a=ac.currentTime;
+      if(a>nextDrum) {
+        taiko(a,.75+rand()*.24);
+        if(rand()>.22) taiko(a+.54,.54);
+        nextDrum=a+6.8+rand()*3.42;
+      }
+      if(a>=adjustAt) {
+        adjustAt=a+.05;
+        wind.band.frequency.setTargetAtTime(386+94*Math.sin(a*.43)+71*Math.cos(a*.85),a,.38);
+        wind.gain.setTargetAtTime(.097+.022*Math.sin(a*.74)+.01*Math.sin(a*1.34),a,.37);
+        const pouring=t>=FALL && t<LAST_LINE;
+        const active=pouring?(1-.63*thinning(t)):0;
+        hiss.band.frequency.setTargetAtTime(3050+1350*clamp(foot.speed/650),a,.065);
+        hiss.gain.setTargetAtTime((.056+.013*rand())*active,a,.047);
+        heat.gain.setTargetAtTime((pool ? .071 : .034)*active,a,.083);
+      }
+      if(t>=nextChime && t<=POUR.duration+SET.crystal) {
+        let cooling=false;
+        for(let j=segmentCount-1;j>=0;j-=11) {
+          const s=segments[j];
+          if(t-s.t>SET.crystal) break;
+          if(t-s.t>=SET.glass && t-material.lastAt(s.x,s.y)>=SET.glass) {
+            cooling=true; break;
+          }
+        }
+        if(cooling) contraction();
+        nextChime=t+(cooling?1.12+rand()*1.74:.32);
+      }
+    }
+    return {start,resume,swell,bead,tick,tapStick,drop,whoosh,spark,scrape,lift,reset};
+  })();
+
+  buildStall();
+  pointerInput();
+  let lastFrame=-1,lastHeat=-1;
+  function frame(ms) {
+    const worldTime=ms*.001;
+    const t=startTime===null?-1:worldTime-startTime-APPROACH;
+    const hz=phase==='draw' ? (startTime===null?30:120) : 60;
+    if(worldTime-lastFrame>=1/hz-.0006) {
+      const dt=clamp(worldTime-lastFrame,0,.082);
+      lastFrame=worldTime;
+      swing(worldTime);
+      if(t>=0) {
+        if(phase!=='view') updateCraft(t,worldTime,dt);
+        if(!peel && phase!=='view') material.draw(t,worldTime);
+        sound.tick(t);
+      }
+      if(phase==='view') {
+        viewer.draw(worldTime,dt);
+        drawReturn(air,worldTime);
+      } else {
+        if(worldTime-lastHeat>=1/30-.0006) {
+          drawHeat(t,worldTime);
+          lastHeat=worldTime;
+        }
+        drawAir(t,worldTime);
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+  frame(performance.now());
+})();
+</script>
+</body>
+</html>

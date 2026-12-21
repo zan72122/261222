@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>こえでよぼう！どうぶつよびかけ</title>
+<style>
+ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#aee7ff;font-family:sans-serif;-webkit-user-select:none;user-select:none;touch-action:manipulation}
+ #sky{position:absolute;inset:0;background:linear-gradient(#8fd8ff 0%,#c8f2ff 55%,#eaffd0 100%)}
+ .cloud{position:absolute;font-size:64px;opacity:.9;animation:drift linear infinite}
+ @keyframes drift{from{transform:translateX(-15vw)}to{transform:translateX(115vw)}}
+ #ground{position:absolute;left:0;right:0;bottom:0;height:26%;background:linear-gradient(#8be08b,#5cb85c);border-radius:50% 50% 0 0/100% 100% 0 0}
+ .flower{position:absolute;bottom:6%;font-size:30px;animation:sway 3s ease-in-out infinite alternate;transform-origin:bottom center}
+ @keyframes sway{from{transform:rotate(-7deg)}to{transform:rotate(7deg)}}
+ #princess{position:absolute;left:3%;bottom:24%;font-size:92px;filter:drop-shadow(0 6px 6px rgba(0,0,0,.25));z-index:3}
+ #princess.talking{animation:talk .28s ease-in-out infinite alternate}
+ @keyframes talk{from{transform:translateY(0)}to{transform:translateY(-7px)}}
+ #bubble{position:absolute;left:12%;bottom:47%;max-width:34vw;background:#fff;border-radius:20px;padding:10px 14px;font-size:26px;color:#444;box-shadow:0 4px 12px rgba(0,0,0,.2);opacity:0;transition:opacity .25s;z-index:3}
+ #bubble.show{opacity:.95}
+ #animalWrap{position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);text-align:center;z-index:2}
+ #animal{font-size:210px;line-height:1.1;filter:drop-shadow(0 10px 10px rgba(0,0,0,.25));animation:breathe 2.6s ease-in-out infinite;cursor:pointer}
+ @keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.035)}}
+ #animal.jump{animation:jump .7s ease}
+ @keyframes jump{0%{transform:translateY(0) rotate(0)}35%{transform:translateY(-70px) rotate(-6deg)}70%{transform:translateY(-30px) rotate(5deg)}100%{transform:translateY(0)}}
+ #animal.shake{animation:shake .5s ease}
+ @keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-14px)}75%{transform:translateX(14px)}}
+ #micBtn{position:absolute;left:50%;bottom:15%;transform:translateX(-50%);width:118px;height:118px;border-radius:50%;border:6px solid #fff;background:#ff5a76;font-size:56px;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 20px rgba(0,0,0,.3);cursor:pointer;z-index:4}
+ #micBtn.ready{animation:pulse 1.6s ease-in-out infinite}
+ @keyframes pulse{0%,100%{box-shadow:0 8px 20px rgba(0,0,0,.3),0 0 0 0 rgba(255,90,118,.55)}50%{box-shadow:0 8px 20px rgba(0,0,0,.3),0 0 0 26px rgba(255,90,118,0)}}
+ #micBtn.listening{background:#ff2d4d;animation:pulse .8s ease-in-out infinite}
+ #micBtn.busy{opacity:.55}
+ #wave{position:absolute;left:50%;bottom:31%;transform:translateX(-50%);display:none;gap:5px;z-index:4}
+ #wave span{width:9px;border-radius:5px;background:#ff2d4d;animation:wv .5s ease-in-out infinite alternate}
+ @keyframes wv{from{height:8px}to{height:38px}}
+ #parade{position:absolute;left:0;right:0;bottom:1.5%;display:flex;justify-content:center;gap:2px;font-size:44px;min-height:52px;z-index:3}
+ #parade .pal{display:inline-block;animation:pop .6s ease}
+ @keyframes pop{0%{transform:scale(0)}70%{transform:scale(1.35)}100%{transform:scale(1)}}
+ .confetti{position:absolute;top:-4%;font-size:26px;z-index:5;animation:fall linear forwards}
+ @keyframes fall{to{transform:translateY(110vh) rotate(340deg)}}
+ #ver{position:absolute;right:8px;bottom:6px;font-size:11px;color:rgba(0,0,0,.45);z-index:6}
+ #loadIcon{position:absolute;top:10px;right:12px;font-size:24px;opacity:.65;z-index:6}
+</style></head><body>
+<div id="sky"></div><div id="ground"></div>
+<div id="princess">👸</div><div id="bubble"></div>
+<div id="animalWrap"><div id="animal">🐰</div></div>
+<div id="wave"><span></span><span style="animation-delay:.1s"></span><span style="animation-delay:.2s"></span><span style="animation-delay:.3s"></span><span style="animation-delay:.4s"></span></div>
+<div id="micBtn" class="busy">🎤</div>
+<div id="parade"></div>
+<div id="loadIcon">⏳</div><div id="ver">chibi-asr試験 v1</div>
+<script>
+const ANIMALS=[
+ {e:'🐰',name:'うさぎ',kana:'ウサギ',kanji:'兎'},
+ {e:'🐱',name:'ねこ',kana:'ネコ',kanji:'猫'},
+ {e:'🐶',name:'いぬ',kana:'イヌ',kanji:'犬'},
+ {e:'🐼',name:'ぱんだ',kana:'パンダ',kanji:'パンダ'},
+ {e:'🦁',name:'らいおん',kana:'ライオン',kanji:'ライオン'},
+ {e:'🦛',name:'かば',kana:'カバ',kanji:'河馬'},
+ {e:'🐤',name:'ひよこ',kana:'ヒヨコ',kanji:'ひよこ'},
+ {e:'🦉',name:'ふくろう',kana:'フクロウ',kanji:'ふくろう'},
+];
+let order=[...ANIMALS].sort(()=>Math.random()-.5), idx=0, friends=[];
+let speaker=null, recognizer=null, engineOK=false, asrOK=false;
+let actx=null, speaking=false, pendingSay=null;
+const animalEl=document.getElementById('animal'), bubble=document.getElementById('bubble'),
+      micBtn=document.getElementById('micBtn'), parade=document.getElementById('parade'),
+      princess=document.getElementById('princess'), loadIcon=document.getElementById('loadIcon'),
+      wave=document.getElementById('wave');
+for(let i=0;i<3;i++){const c=document.createElement('div');c.className='cloud';c.textContent='☁️';c.style.top=(4+i*9)+'%';c.style.animationDuration=(55+i*22)+'s';c.style.animationDelay=(-i*19)+'s';document.body.appendChild(c);}
+['🌷','🌼','🌸','🌻'].forEach((f,i)=>{const d=document.createElement('div');d.className='flower';d.textContent=f;d.style.left=(8+i*24+Math.random()*8)+'%';d.style.animationDelay=(i*.6)+'s';document.body.appendChild(d);});
+
+function showBubble(t,ms=2200){bubble.textContent=t;bubble.classList.add('show');clearTimeout(bubble._t);bubble._t=setTimeout(()=>bubble.classList.remove('show'),ms);}
+function unlock(){if(!actx){try{actx=new (window.AudioContext||window.webkitAudioContext)();}catch(e){}}if(actx&&actx.state==='suspended')actx.resume();}
+async function init(){
+ try{
+  const tts=await import('./chibi/js/tts.mjs');
+  speaker=await tts.load('chibi-tts',{base:'./models'});
+  engineOK=true;
+ }catch(e){console.warn('tts load failed',e);}
+ try{
+  const asr=await import('./chibi/js/asr.mjs');
+  recognizer=await asr.load('chibi-asr:int4',{base:'./models'});
+  asrOK=true;
+ }catch(e){console.warn('asr load failed',e);}
+ loadIcon.textContent=asrOK?'🎤':'⚠️';
+ micBtn.classList.remove('busy'); if(asrOK)micBtn.classList.add('ready');
+}
+function say(text){
+ showBubble(text);
+ if(speaking){pendingSay=text;return;}
+ if(!engineOK||!speaker){return;}
+ unlock(); speaking=true; princess.classList.add('talking');
+ try{
+  const {audio,sampleRate}=speaker.speak(text,{voice:'mio'});
+  const buf=actx.createBuffer(1,audio.length,sampleRate);
+  buf.getChannelData(0).set(audio);
+  const src=actx.createBufferSource(); src.buffer=buf; src.connect(actx.destination);
+  src.onended=()=>{speaking=false;princess.classList.remove('talking');if(pendingSay){const p=pendingSay;pendingSay=null;say(p);}};
+  src.start();
+ }catch(e){console.warn(e);speaking=false;princess.classList.remove('talking');}
+}
+function confetti(){
+ const items=['🎉','⭐','🌟','✨','🎊'];
+ for(let i=0;i<16;i++){const d=document.createElement('div');d.className='confetti';d.textContent=items[i%items.length];d.style.left=(Math.random()*96)+'%';d.style.animationDuration=(1.6+Math.random()*1.6)+'s';document.body.appendChild(d);setTimeout(()=>d.remove(),3400);}
+}
+function target(){return order[idx%order.length];}
+function newAnimal(){animalEl.textContent=target().e;animalEl.classList.remove('jump','shake');}
+function lev(a,b){const m=[];for(let i=0;i<=a.length;i++){m[i]=[i];}for(let j=0;j<=b.length;j++)m[0][j]=j;for(let i=1;i<=a.length;i++)for(let j=1;j<=b.length;j++)m[i][j]=Math.min(m[i-1][j]+1,m[i][j-1]+1,m[i-1][j-1]+(a[i-1]===b[j-1]?0:1));return m[a.length][b.length];}
+function judge(kana,sel){
+ const k=(kana||'').replace(/[_\s？?。、！!]/g,'').replace(/ッ$/,'');
+ const s=(sel||'').replace(/[\s。、！!？?]/g,'');
+ const t=target();
+ if(k.includes(t.kana)||s.includes(t.kanji)||s.includes(t.name))return 'hit';
+ for(const a of ANIMALS){if(a!==t&&(k.includes(a.kana)||s.includes(a.kanji)))return 'other:'+a.name;}
+ if(k.length>=2){
+  let best=null,bestD=99,secondD=99;
+  for(const a of ANIMALS){const d=lev(k,a.kana);if(d<bestD){secondD=bestD;bestD=d;best=a;}else if(d<secondD)secondD=d;}
+  if(best===t&&bestD<=1&&secondD>bestD)return 'hit';
+ }
+ return 'miss';
+}
+function onResult(kana,sel){
+ const j=judge(kana,sel); const t=target();
+ if(j==='hit'){
+  animalEl.classList.add('jump'); confetti();
+  const pal=document.createElement('span');pal.className='pal';pal.textContent=t.e;parade.appendChild(pal);
+  friends.push(t.name); idx++;
+  if(friends.length>=ANIMALS.length){
+    say('やったー！みんな あつまったよ！すごいすごい！');
+    setTimeout(()=>{parade.innerHTML='';friends=[];order=[...ANIMALS].sort(()=>Math.random()-.5);idx=0;newAnimal();},4200);
+  }else if(friends.length%3===0){
+    say('やったー！'+t.name+'が きてくれたよ！'+friends.length+'ひき あつまったよ！');
+    setTimeout(newAnimal,900);
+  }else{
+    say('やったー！'+t.name+'が きてくれたよ！');
+    setTimeout(newAnimal,900);
+  }
+ }else if(j.startsWith('other:')){
+  animalEl.classList.add('shake');
+  say(j.slice(6)+'じゃ ないよ。'+t.name+'を よんでみてね。');
+  setTimeout(()=>animalEl.classList.remove('shake'),600);
+ }else{
+  animalEl.classList.add('shake');
+  const heard=(sel||'').replace(/。$/,'');
+  if(heard)say('「'+heard+'」って きこえたよ。'+t.name+'って よんでみてね。');
+  else say('きこえなかったよ。おおきな こえで よんでみてね。');
+  setTimeout(()=>animalEl.classList.remove('shake'),600);
+ }
+}
+/* ---- マイク録音: 16kHz Int16 を作る ---- */
+let listening=false;
+async function listenOnce(){
+ if(!asrOK||listening)return;
+ unlock(); listening=true; micBtn.classList.add('listening'); micBtn.classList.remove('ready'); wave.style.display='flex';
+ let stream;
+ try{stream=await navigator.mediaDevices.getUserMedia({audio:true});}
+ catch(e){listening=false;micBtn.classList.remove('listening');wave.style.display='none';say('マイクが つかえないよ。どうぶつを タップしてね。');return;}
+ const src=actx.createMediaStreamSource(stream);
+ const proc=actx.createScriptProcessor(2048,1,1);
+ const chunks=[]; let heard=false, silent=0, total=0;
+ proc.onaudioprocess=ev=>{
+  const d=ev.inputBuffer.getChannelData(0); chunks.push(new Float32Array(d));
+  let rms=0; for(let i=0;i<d.length;i++)rms+=d[i]*d[i]; rms=Math.sqrt(rms/d.length);
+  total+=d.length/actx.sampleRate;
+  if(rms>0.025){heard=true;silent=0;} else if(heard){silent+=d.length/actx.sampleRate;}
+  if((heard&&silent>0.9)||total>5){stopRec();}
+ };
+ src.connect(proc); proc.connect(actx.destination);
+ let stopped=false;
+ function stopRec(){
+  if(stopped)return; stopped=true;
+  try{proc.disconnect();src.disconnect();stream.getTracks().forEach(t=>t.stop());}catch(e){}
+  wave.style.display='none'; micBtn.classList.remove('listening'); listening=false;
+  if(!heard){say('きこえなかったよ。おおきな こえで よんでみてね。');if(asrOK)micBtn.classList.add('ready');return;}
+  const n=chunks.reduce((a,c)=>a+c.length,0); const all=new Float32Array(n); let o=0;
+  for(const c of chunks){all.set(c,o);o+=c.length;}
+  const ratio=actx.sampleRate/16000, outLen=Math.floor(n/ratio), out=new Int16Array(outLen);
+  for(let i=0;i<outLen;i++){const a=Math.floor(i*ratio),b=Math.min(n,Math.floor((i+1)*ratio));let s=0;for(let j=a;j<b;j++)s+=all[j];const v=b>a?s/(b-a):0;out[i]=Math.max(-32768,Math.min(32767,Math.round(v*32767)));}
+  runRecognize(out);
+  if(asrOK)micBtn.classList.add('ready');
+ }
+ setTimeout(()=>{if(!stopped)stopRec();},6000);
+}
+function runRecognize(int16){
+ try{
+  const r=JSON.parse(recognizer.recognize(int16));
+  onResult(r.kana||'', r.sel||'');
+  return r;
+ }catch(e){console.warn(e);say('きこえなかったよ。もういっかい よんでみてね。');return null;}
+}
+micBtn.addEventListener('click',()=>{unlock();listenOnce();});
+animalEl.addEventListener('click',()=>{unlock();say(target().name+'！ こえで よんでみてね。');});
+document.body.addEventListener('pointerdown',unlock,{once:true});
+newAnimal();
+init();
+window.__voice={feed:(arr)=>runRecognize(Int16Array.from(arr)),state:()=>({friends:[...friends],target:target().name,asrOK,engineOK}),judge};
+</script></body></html>

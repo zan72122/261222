@@ -3117,5 +3117,83 @@
   frame(performance.now());
 })();
 </script>
+
+<script>
+/* Lyria 4 BGM add-only module (independent AudioContext; existing audio untouched) */
+(function(){
+  var CFG = {"src": "bgm_main.mp3", "start": 3.2, "end": 158.5, "xfade": 4.5, "base": 0.14, "fadein": 2.8, "delay": 0.35, "duck": 0.55, "duckAttack": 0.12, "duckHold": 0.9, "duckRelease": 1.8};
+  var SQ=[]; for(var i=0;i<=64;i++){ var u=i/64; SQ.push(Math.sin(u*Math.PI/2)*Math.sin(u*Math.PI/2)); }
+  var ctx=null, buf=null, master=null, fadeNode=null, duck=null, started=false, timer=null;
+  var PERIOD=(CFG.end-CFG.start)-CFG.xfade;
+  function makeSlot(when){
+    var src=ctx.createBufferSource(); src.buffer=buf;
+    var g=ctx.createGain(); g.gain.value=0;
+    src.connect(g); g.connect(fadeNode);
+    src.start(when, CFG.start, (CFG.end-CFG.start)+CFG.xfade);
+    g.gain.setValueAtTime(0,when);
+    g.gain.linearRampToValueAtTime(1, when+CFG.xfade);
+    g.gain.setValueAtTime(1, when+PERIOD);
+    g.gain.linearRampToValueAtTime(0, when+PERIOD+CFG.xfade);
+    src.onended=function(){ try{src.disconnect(); g.disconnect();}catch(e){} };
+    return src;
+  }
+  function schedule(){
+    var now=ctx.currentTime+CFG.delay+0.05;
+    makeSlot(now);
+    var next=now+PERIOD;
+    timer=setInterval(function(){
+      if(!ctx) return;
+      if(ctx.currentTime>=next-0.5){ makeSlot(next); next+=PERIOD; }
+    },200);
+  }
+  var active=new Set(), holdTimer=null;
+  function setDuck(target, dur){
+    if(!duck||!ctx) return;
+    var t=ctx.currentTime;
+    try{ duck.gain.cancelScheduledValues(t); }catch(e){}
+    duck.gain.setValueAtTime(duck.gain.value, t);
+    duck.gain.linearRampToValueAtTime(target, t+Math.max(0.02,dur));
+  }
+  document.addEventListener('pointerdown', function(e){
+    if(e && e.pointerId!==undefined) active.add(e.pointerId);
+    if(holdTimer){ clearTimeout(holdTimer); holdTimer=null; }
+    if(started) setDuck(CFG.duck, CFG.duckAttack);
+  }, {passive:true, capture:true});
+  function onUp(e){
+    if(e && e.pointerId!==undefined) active.delete(e.pointerId);
+    if(active.size===0 && started){
+      if(holdTimer) clearTimeout(holdTimer);
+      holdTimer=setTimeout(function(){ setDuck(1.0, CFG.duckRelease); }, CFG.duckHold*1000);
+    }
+  }
+  document.addEventListener('pointerup', onUp, {passive:true, capture:true});
+  document.addEventListener('pointercancel', onUp, {passive:true, capture:true});
+  function start(){
+    if(started) return; started=true;
+    try{
+      var AC=window.AudioContext||window.webkitAudioContext; if(!AC) return;
+      ctx=new AC();
+      duck=ctx.createGain(); duck.gain.value=1.0;
+      fadeNode=ctx.createGain(); fadeNode.gain.value=0;
+      master=ctx.createGain(); master.gain.value=CFG.base;
+      // chain: slots -> fadeNode -> duck -> master -> destination
+      // (fadeNode is per-slot parent: slots connect to fadeNode)
+      fadeNode.connect(duck); duck.connect(master); master.connect(ctx.destination);
+      if(ctx.state==='suspended'){ ctx.resume(); }
+      fadeNode.gain.setValueAtTime(0, ctx.currentTime+CFG.delay);
+      fadeNode.gain.setValueCurveAtTime(new Float32Array(SQ), ctx.currentTime+CFG.delay, CFG.fadein);
+      fetch(CFG.src).then(function(r){return r.arrayBuffer();}).then(function(ab){ return ctx.decodeAudioData(ab); })
+      .then(function(b){ buf=b; schedule(); window.__lyriaBgm={playing:true, duration:b.duration, ctxState:ctx.state}; })
+      .catch(function(e){ window.__lyriaBgm={playing:false, error:String(e)}; });
+    }catch(e){ window.__lyriaBgm={playing:false, error:String(e)}; }
+  }
+  document.addEventListener('pointerdown', start);
+  document.addEventListener('visibilitychange', function(){
+    if(!ctx) return;
+    if(document.hidden){ try{ctx.suspend();}catch(e){} }
+    else { try{ctx.resume();}catch(e){} }
+  });
+})();
+</script>
 </body>
 </html>
